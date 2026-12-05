@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 
-# CI keeps the maintainer's devbox image for speed; the Ubuntu 24.04 default in
-# .devcontainer/Dockerfile is what a fresh clone gets without .env.devbox.
+# CI builds on plain Ubuntu 24.04: no dependency on the maintainer's personal
+# SDK image (ghcr.io/busymoood/docker-ide). The project toolchain comes from
+# .devcontainer/Dockerfile; a fresh clone gets the same base without .env.devbox.
 env:
   DEVBOX_BASE_IMAGE: ubuntu:24.04
 

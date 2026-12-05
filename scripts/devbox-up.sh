@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# scripts/devbox-up.sh — start the dev container with the optional devbox image.
+# scripts/devbox-up.sh — start the dev container with the optional SDK image.
 #
 # The devcontainers CLI does not read .env files for Dockerfile-based dev
 # containers: it substitutes ${localEnv:VAR} from the shell environment. This
 # wrapper sources .env.devbox (gitignored) when present and exports
-# DEVBOX_BASE_IMAGE, so a personal image reference stays out of the repo. With
-# no .env.devbox, the pinned Ubuntu 24.04 default from the Dockerfile is used.
+# DEVBOX_BASE_IMAGE, so a personal "SDK" image reference (e.g. the Busyport
+# image) stays out of the repo. With no .env.devbox, the pinned Ubuntu 24.04
+# default from the Dockerfile is used — the same base CI builds on.
 #
 # Usage: ./scripts/devbox-up.sh [devcontainer up args]
 #   e.g. ./scripts/devbox-up.sh --remove-existing-container

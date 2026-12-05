@@ -4,6 +4,70 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-05 — Devcontainer : bootstrap délégué au label Busyport
+
+- Label complet vérifié sur GHCR pour `linux/amd64` et `linux/arm64` avec
+  `ghcr.io/busymoood/docker-ide:dev-jfi` ; le tag `latest` inspecté ne
+  déclare encore que `remoteUser`. Le tag `dev-jfi` en cache local avait
+  lui aussi l'ancien label ; vérification de la version publiée par digest.
+- OvalBot retire son `postStartCommand` et `containerEnv.SSH_AUTH_SOCK` :
+  le SDK doit désormais les fournir via son label. Le README et
+  `.env.devbox.example` indiquent le prérequis sans imposer de tag.
+- `remoteUser`, le volume `devbox-home`, `/workspace` et les ports 3000/5173
+  restent déclarés par le projet. La CI garde sa base Ubuntu 24.04.
+- `devcontainer read-configuration --include-merged-configuration` : aucun hook
+  ni socket SSH sur Ubuntu ; avec Busyport, un seul hook, le socket SSH et
+  les trois montages attendus.
+- Démarrage testé dans des conteneurs jetables Ubuntu 24.04 et Busyport :
+  utilisateur `dev`, espace de travail `/workspace`, Cargo 1.100.0, Node 24,
+  SQLite et publication des deux ports sur des ports hôte temporaires.
+  `ssh-add -l` réussit après le démarrage de Busyport.
+
+### 2026-12-05 — Devcontainer : base Ubuntu pour la CI, SDK Busyport en surcouche
+
+- Contexte : Busyport (ex-`dotfiles-docker`) a renommé son image en
+  `ghcr.io/busymoood/docker-ide` et l'a rendue auto-descriptive (label
+  `devcontainer.metadata` : `remoteUser`, volumes d'état, socket Docker,
+  `SSH_AUTH_SOCK`, `postStartCommand`). Réserve : le `latest` publié ne porte
+  encore que `[{"remoteUser":"dev"}]` — la branche locale busyport `dev/jfi`
+  (label complet) n'est pas encore mergée/poussée sur GHCR.
+- Décisions (utilisateur) : la CI doit rester sur une base **Ubuntu 24.04 sans
+  SDK** (aucune dépendance à l'image perso) ; le développeur peut choisir le SDK
+  Busyport en surcouche via `.env.devbox` + `scripts/devbox-up.sh`. On garde donc
+  le double chemin (ARG `DEVBOX_BASE_IMAGE`), et les déclarations du projet
+  (`remoteUser`, `mounts`, `containerEnv`, `postStartCommand`) restent dans
+  `devcontainer.json` : indispensables sur Ubuntu, fusionnées avec le label
+  Busyport ensuite (mounts par cible, `containerEnv` dernier gagne, les deux
+  `postStartCommand` tournent — idempotents).
+- `.devcontainer/Dockerfile` : commentaires seuls (deux bases décrites, paquets
+  déjà fournis par l'image SDK et requis sur Ubuntu, `dev` créé seulement si
+  absent, `USER dev` justifié pour les deux bases). Aucun changement fonctionnel.
+- `.devcontainer/devcontainer.json` : commentaires seuls (sélection de base,
+  fusion avec le label, socket SSH, volume `devbox-home` partagé).
+- `.env.devbox.example` : placeholder bidon (`exmaple-personal-image`) remplacé
+  par `ghcr.io/busymoood/docker-ide:latest` (commenté), rôle de la surcouche et
+  caveats (socket Docker root-équivalent, `latest` mobile → épingler un tag).
+- `scripts/devbox-up.sh` : en-tête aligné (SDK optionnel, défaut Ubuntu = CI).
+- `ci.yml` : commentaire corrigé (« CI sur Ubuntu pur, sans image perso »),
+  `env: DEVBOX_BASE_IMAGE: ubuntu:24.04` inchangé.
+- Docs : README (section dev container réécrite : deux chemins, démarrage,
+  ports, mise à jour, caveats) ; `doc/specs/cdc.md` (table outils, suppression de
+  la ligne obsolète `ovalbot-devenv`/`my-env`) ; CHANGELOG `[Unreleased] /
+  Changed`.
+- Vérifié ici : `bash -n scripts/devbox-up.sh` ; wrapper testé avec un faux
+  `devcontainer` (sans `.env.devbox` → `ubuntu:24.04` ; avec `.env.devbox` →
+  `ghcr.io/busymoood/docker-ide:v1.0.0`, arguments transmis) ; JSONC de
+  `devcontainer.json` parsé ; `ci.yml` parsé (js-yaml). Docker et le CLI
+  devcontainer sont présents mais `devcontainer up` n'a pas été lancé (ne pas
+  recréer le conteneur de dev du mainteneur pendant la session).
+- À vérifier côté Mac : `./scripts/devbox-up.sh --remove-existing-container`
+  sans puis avec `.env.devbox` (ports 3000/5173, `cargo --version`,
+  `node --version`, `sqlite3`, et `nvim`/`lazygit` uniquement avec le SDK) ;
+  après publication du label complet busyport,
+  `devcontainer up --include-merged-configuration` puis suppression éventuelle
+  des propriétés dupliquées. Run `workflow_dispatch` de la CI (5 jobs sur
+  Ubuntu). Aucun code Rust/frontend touché.
+
 ### 2026-11-21 — Image de base du devcontainer configurable via `.env.devbox`
 
 - Objectif : ne plus coder en dur `FROM ghcr.io/busymoood/dotfiles-docker:main`

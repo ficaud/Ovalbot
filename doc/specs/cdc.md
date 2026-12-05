@@ -111,13 +111,11 @@
 
 | Outil | Description | Statut |
 |---|---|---|
-| Devcontainer | Conteneur minimal (Ubuntu 24.04 + Rust/cargo + Node + SQLite) pour un environnement reproductible | OK |
-| Repo `ovalbot-devenv` | Repo séparé (cloné en `my-env/`, gitignoré) : image overlay + configs perso (nvim LazyVim, lazygit, zsh) | OK |
-| nvim | LazyVim, config bind-montée depuis `~/.config/nvim` | OK |
-| lazygit | Config bind-montée depuis `~/.config/lazygit` | OK |
+| Devcontainer | `.devcontainer/Dockerfile` sur base **Ubuntu 24.04** : Rust 1.100.0, Node 24, SQLite, headers natifs. C'est aussi la base utilisée par la CI | OK |
+| Image SDK Busyport (optionnelle) | `ghcr.io/busymoood/docker-ide`, choisie par le développeur dans `.env.devbox` : zsh, tmux, NeoVim/LazyVim, lazygit, OpenCode, Docker CLI, user `dev`, label `devcontainer.metadata` auto-descriptif (volumes d'état, relay SSH, socket Docker, bootstrap) | OK |
 
-> [!info] Pattern (repris de relic-core)
-> Le devcontainer du projet fournit uniquement l'outillage de base (cargo, Node, SQLite). Les outils perso (nvim, lazygit, zsh) sont ajoutés par une **image overlay** bâtie depuis `my-env/` (repo `ovalbot-devenv`), qui **bind-monte** les configs du host (`~/.config/nvim`, `~/.config/lazygit`, `~/.gitconfig`, `~/.zshrc`).
+> [!info] Pattern
+> Le Dockerfile prend sa base dans `DEVBOX_BASE_IMAGE` : `ubuntu:24.04` par défaut (CI et clone neuf, outillage seul) ; le développeur peut empiler l'image SDK Busyport en surcouche via `.env.devbox`, sans que la CI n'en dépende.
 
 ---
 
