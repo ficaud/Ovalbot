@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- `.devcontainer/` : the base image stays selectable with `DEVBOX_BASE_IMAGE` —
+  plain **Ubuntu 24.04** by default or the **Busyport SDK image**
+  (`ghcr.io/busymoood/docker-ide`) as an overlay picked by the developer in
+  `.env.devbox`.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added
@@ -263,5 +271,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `templates/` : HTML email templates (`welcome.html`, `match_alert.html`) loaded at
   startup (env `TEMPLATE_DIR`) with `{{var}}` placeholders, so the mailer can send
   styled emails that are easy to evolve without a rebuild.
-
 

@@ -60,17 +60,18 @@ npm run check                    # svelte-check (types)
 
 ### Dev container (devbox)
 
-The recommended development environment is the `devbox` dev container. By default
-`.devcontainer/Dockerfile` starts from **Ubuntu 24.04** and adds the project toolchain:
+The recommended development environment is the dev container. `.devcontainer/Dockerfile`
+holds the project toolchain and takes its **base image** from `DEVBOX_BASE_IMAGE`:
 
-- Rust 1.100.0 — the version pinned by `rust-toolchain.toml` and installed by the image
-  (`rustfmt`, `clippy`, `rust-analyzer`, `llvm-tools-preview`) — and `cargo-llvm-cov`;
-- Node.js 24;
-- the SQLite CLI (`sqlite3`) and the native headers of the workspace (`libsqlite3-dev`,
-  `libcurl4-openssl-dev`, `libssl-dev`, `pkg-config`).
-
-If you have a personal devbox image, point `DEVBOX_BASE_IMAGE` at it in
-`.env.devbox` — see below.
+- **Ubuntu 24.04 (default)** — the base CI builds on and what a fresh clone gets, with
+  no dependency on a personal image. The Dockerfile adds:
+  - Rust 1.100.0 — the version pinned by `rust-toolchain.toml`, with `rustfmt`,
+    `clippy`, `rust-analyzer` and `llvm-tools-preview` — plus `cargo-llvm-cov`;
+  - Node.js 24;
+  - the SQLite CLI (`sqlite3`) and the native headers of the workspace
+    (`libsqlite3-dev`, `libcurl4-openssl-dev`, `libssl-dev`, `pkg-config`).
+- **Optional "SDK" overlay** — a personal developer image, chosen by the developer in
+  `.env.devbox`.
 
 #### Prerequisites
 
@@ -84,19 +85,19 @@ If you have a personal devbox image, point `DEVBOX_BASE_IMAGE` at it in
 devcontainer exec --workspace-folder . zsh
 ```
 
-`./scripts/devbox-up.sh` sources `.env.devbox` (gitignored) when present, then calls
-`devcontainer up`. Without the file the pinned Ubuntu 24.04 default is used — no setup
-needed. To use your own image instead:
+Without `.env.devbox` this builds on the pinned Ubuntu 24.04 base — the same image CI
+uses (toolchain only). To develop inside the SDK image instead:
 
 ```bash
 cp .env.devbox.example .env.devbox
-# then set DEVBOX_BASE_IMAGE=ghcr.io/<you>/<image>:<tag> in .env.devbox
+# uncomment DEVBOX_BASE_IMAGE and select a tag with the full devcontainer.metadata label
+./scripts/devbox-up.sh --remove-existing-container
 ```
 
 The devcontainers CLI reads `${localEnv:…}` from the shell, not from `.env` files: calling
-`devcontainer up` directly also works, but falls back to the unpinned `ubuntu` image. Use
-the wrapper to get the pinned default and your personal image. It reuses an existing
-container; after a configuration or image change:
+`devcontainer up` directly also works, but falls back to the unpinned `ubuntu` image and
+ignores `.env.devbox`. Use the wrapper. It reuses an existing container; after a
+configuration or image change:
 
 ```bash
 ./scripts/devbox-up.sh --remove-existing-container
@@ -106,12 +107,12 @@ Ports `3000` (Axum / built SvelteKit app) and `5173` (Vite) are published on `12
 by the devcontainers CLI (`appPort`).
 
 `.env` remains the production Compose file. `.env.devbox` is optional and dev-only: it
-holds the personal devbox image reference when you want one.
+holds the personal SDK image reference when you want one.
 
 #### Update
 
 ```bash
-docker pull ghcr.io/busymoood/personal-image:main   # only with the personal image
+docker pull ghcr.io/busymoood/docker-ide:latest   # only with the SDK image
 ./scripts/devbox-up.sh --remove-existing-container --build-no-cache
 ```
 
@@ -270,4 +271,3 @@ This runs the `create_admin` CLI inside the container, against the same
 ```bash
 docker compose pull && docker compose up -d
 ```
-

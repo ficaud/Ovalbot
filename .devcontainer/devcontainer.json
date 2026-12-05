@@ -1,9 +1,15 @@
-// .devcontainer/devcontainer.json — configurable base image + OvalBot toolchain.
+// .devcontainer/devcontainer.json — OvalBot toolchain on a selectable base.
 //
-// The base image defaults to Ubuntu 24.04 (see .devcontainer/Dockerfile); set
-// DEVBOX_BASE_IMAGE in .env.devbox and use ./scripts/devbox-up.sh to select a
-// personal devbox image. The Dockerfile adds Rust, Node, the SQLite client
-// and the native dependencies of the workspace in both cases.
+// DEVBOX_BASE_IMAGE picks the base of .devcontainer/Dockerfile:
+//   - unset → plain Ubuntu 24.04 (project toolchain only). CI builds this,
+//             so it never depends on a personal image;
+//   - set   → the developer's "SDK" overlay, sourced from the shell by
+//             ./scripts/devbox-up.sh (see .env.devbox.example for the Busyport
+//             image: zsh/tmux/NeoVim/lazygit/OpenCode, `dev` user).
+//
+// Choose a Busyport tag with the full `devcontainer.metadata` label. The image
+// provides the SSH socket environment, its startup hook and Docker mounts;
+// the project declares the user and tool-state volume for both bases.
 
 {
   "name": "OvalBot devbox",
@@ -19,11 +25,9 @@
   "remoteUser": "dev",
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
   "workspaceFolder": "/workspace",
-  "containerEnv": {
-    "SSH_AUTH_SOCK": "${localEnv:DEVBOX_SSH_AUTH_SOCK:/tmp/ssh-agent.sock}"
-  },
   "mounts": [
-    // Tool state, shared with the devbox.sh sessions (keep the literal name).
+    // Tool state (NeoVim/Mason, lazygit…), shared with the Busyport sessions:
+    // same volume name as the image label. Keep it literal.
     "source=devbox-home,target=/home/dev/.local,type=volume"
   ],
   // Dev ports on the host loopback: 3000 = Axum backend / built SvelteKit app,
@@ -35,9 +39,5 @@
   "portsAttributes": {
     "3000": { "label": "Axum (backend)" },
     "5173": { "label": "SvelteKit (dev)" }
-  },
-  // Each start, when the personal image provides them: recreate the SSH agent
-  // socket (Docker Desktop) then re-run the local bootstrap (tool-state volume,
-  // agent check). Both are absent from the Ubuntu default — hence the guards.
-  "postStartCommand": "if command -v devbox-agent-relay >/dev/null 2>&1; then devbox-agent-relay start; fi; if command -v onstart >/dev/null 2>&1; then onstart --no-shell; fi"
+  }
 }
