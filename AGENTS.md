@@ -4,6 +4,15 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-11 — Devcontainer : mise à jour du SDK Busyport et AI Actions
+
+- `dev-jfi` contient `busyport-ai` et le label complet sur GHCR en amd64 et
+  arm64 ; `latest` et `main` inspectés n'incluent pas encore `busyport-ai`.
+- `scripts/devbox-up.sh --pull-base` récupère le tag configuré avant de lancer
+  le CLI. La base Ubuntu 24.04 de la CI reste inchangée.
+- Le devcontainer transmet la clé DeepSeek facultative depuis l'environnement
+  hôte ou `.env.devbox`. Le README et le fichier exemple décrivent ce parcours.
+
 ### 2026-12-05 — Devcontainer : bootstrap délégué au label Busyport
 
 - Label complet vérifié sur GHCR pour `linux/amd64` et `linux/arm64` avec

@@ -90,8 +90,8 @@ uses (toolchain only). To develop inside the SDK image instead:
 
 ```bash
 cp .env.devbox.example .env.devbox
-# uncomment DEVBOX_BASE_IMAGE and select a tag with the full devcontainer.metadata label
-./scripts/devbox-up.sh --remove-existing-container
+# Uncomment DEVBOX_BASE_IMAGE (dev-jfi contains Busyport AI Actions).
+./scripts/devbox-up.sh --pull-base --remove-existing-container
 ```
 
 The devcontainers CLI reads `${localEnv:…}` from the shell, not from `.env` files: calling
@@ -112,9 +112,11 @@ holds the personal SDK image reference when you want one.
 #### Update
 
 ```bash
-docker pull ghcr.io/busymoood/docker-ide:latest   # only with the SDK image
-./scripts/devbox-up.sh --remove-existing-container --build-no-cache
+./scripts/devbox-up.sh --pull-base --remove-existing-container
 ```
+
+`--pull-base` refreshes the exact `DEVBOX_BASE_IMAGE` selected for OvalBot.
+`busygo update` only updates the separate BusyGo container.
 
 ## Configuration
 
