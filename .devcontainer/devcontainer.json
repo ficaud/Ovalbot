@@ -5,7 +5,7 @@
 //             so it never depends on a personal image;
 //   - set   → the developer's "SDK" overlay, sourced from the shell by
 //             ./scripts/devbox-up.sh (see .env.devbox.example for the Busyport
-//             image: zsh/tmux/NeoVim/lazygit/OpenCode, `dev` user).
+//             image: zsh/tmux/NeoVim/lazygit/OpenCode/AI Actions, `dev` user).
 //
 // Choose a Busyport tag with the full `devcontainer.metadata` label. The image
 // provides the SSH socket environment, its startup hook and Docker mounts;
@@ -30,6 +30,8 @@
     // same volume name as the image label. Keep it literal.
     "source=devbox-home,target=/home/dev/.local,type=volume"
   ],
+  // Forward the optional Busyport AIChat key
+  "runArgs": ["--env-file", "${localEnv:HOME}/Documents/PROJECTS/OvalBot/.ai.env"]
   // Dev ports on the host loopback: 3000 = Axum backend / built SvelteKit app,
   // 5173 = Vite dev server. `appPort` is what the devcontainers CLI publishes
   // (equivalent to docker -p); `forwardPorts` is honored by editor clients

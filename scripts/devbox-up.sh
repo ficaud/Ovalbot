@@ -8,8 +8,8 @@
 # image) stays out of the repo. With no .env.devbox, the pinned Ubuntu 24.04
 # default from the Dockerfile is used — the same base CI builds on.
 #
-# Usage: ./scripts/devbox-up.sh [devcontainer up args]
-#   e.g. ./scripts/devbox-up.sh --remove-existing-container
+# Usage: ./scripts/devbox-up.sh [--pull-base] [devcontainer up args]
+#   e.g. ./scripts/devbox-up.sh --pull-base --remove-existing-container
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,5 +23,10 @@ fi
 
 : "${DEVBOX_BASE_IMAGE:=ubuntu:24.04}"
 export DEVBOX_BASE_IMAGE
+
+if [[ ${1:-} == --pull-base ]]; then
+  docker pull "$DEVBOX_BASE_IMAGE"
+  shift
+fi
 
 exec devcontainer up --workspace-folder . "$@"

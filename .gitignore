@@ -29,3 +29,4 @@ data/
 
 # Checkout diagnostic dumps (CHECKOUT_DUMP_DIR, may contain account pages)
 /dumps/
+/.ai.env
