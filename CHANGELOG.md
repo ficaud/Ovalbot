@@ -7,22 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- devbox: add `--pull-base` flag to `devbox-up.sh` to refresh the configured `DEVBOX_BASE_IMAGE` before launching the devcontainers CLI; forward an optional DeepSeek key via `devcontainer` `runArgs`; ignore `.ai.env` (`9169193`)
+- devcontainer: default the base image to Ubuntu 24.04 with the OvalBot toolchain; add an opt-in Busyport overlay for extra terminal/editor tooling without adding CI dependencies (`1197f3e`)
+
 ### Changed
-- `.devcontainer/` : the base image stays selectable with `DEVBOX_BASE_IMAGE` —
-  plain **Ubuntu 24.04** by default or the **Busyport SDK image**
-  (`ghcr.io/busymoood/docker-ide`) as an overlay picked by the developer in
-  `.env.devbox`.
+
+- auth: offload and bound concurrent Argon2 jobs (`00d3e9e`)
+- bot: index borrowed fresh seat keys (`bbe4f34`)
+- ci: make the local devbox env file optional and checkout-relative (`eafb666`)
+- devcontainer: rely on Busyport image metadata for SSH agent configuration and the startup hook, keeping `devcontainer.json` lean (`1197f3e`)
 
 ### Fixed
-- Checkout: expire unpaid packs, support explicit partial confirmations and
-  invalidate stale plans on request changes. Verify Duo positions, prices,
-  quiet hours and pack-specific shop responses.
-- Home: refresh payment status before editing, show personal claim counts,
-  recover from request load errors and discard outdated match lists.
-- Bot: record offer waves transactionally, index fresh seats, guard zero scan
-  intervals and dispatch notifications independently with bounded email timeouts.
-- Authentication: move Argon2 work to a bounded blocking pool.
-- OB-01: Resolve yearless resale dates in the LNR season and monitor untimed matches through the end of their last advertised day in Paris.
+
+- bot: dispatch cart and resale alerts through bounded supervised queues (OB-10) (`c81e54a`)
+- bot: fall back to a 60s period when scan periods are zero (OB-25) (`f931e69`)
+- calendar: scope claimed seat totals to the viewer (OB-15) (`19d06e6`)
+- checkout: fence stale plans and concurrent order mutations (OB-05) (`a5d57e6`)
+- checkout: recheck quiet hours before login and before each cart POST (OB-21) (`c4d1dd0`)
+- home: refresh order and payment state before editing (OB-16) (`5d4f543`)
+- home: keep known requests on failure and offer recovery (OB-23) (`9f5c703`)
+- home: ignore out-of-order match responses (OB-24) (`fa51e93`)
+- mailer: bound connection and delivery timeouts (OB-11) (`af26177`)
+- parser: require pack-specific Drupal cart confirmation (OB-09) (`88a04e4`)
+- parser: resolve yearless resale dates across seasons (OB-01) (`8eacfe1`)
+- purchases: require duo seats exactly two apart in one known row (OB-08) (`4f874c3`)
+- purchases: reject ambiguous and overflowing prices (OB-19) (`287dbb4`)
+- tickets: replace changed orders and release unpaid holds atomically (OB-04) (`c0b702c`)
+- tickets: expire unpaid packs and confirm partial purchases explicitly (OB-02) (`dacc3c0`)
+- tickets: record resale waves atomically (OB-14) (`f05aabb`)
 
 ## [1.1.0] - 2026-11-22
 
