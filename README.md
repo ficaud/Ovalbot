@@ -85,6 +85,10 @@ holds the project toolchain and takes its **base image** from `DEVBOX_BASE_IMAGE
 devcontainer exec --workspace-folder . zsh
 ```
 
+The wrapper passes a repository-root `.ai.env` to Docker if present. Otherwise
+the devcontainer forwards `DEEPSEEK_API_KEY` from the host or `.env.devbox`
+when set. CI and fresh clones require neither file nor any AI credentials.
+
 Without `.env.devbox` this builds on the pinned Ubuntu 24.04 base — the same image CI
 uses (toolchain only). To develop inside the SDK image instead:
 

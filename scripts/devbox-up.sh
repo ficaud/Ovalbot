@@ -24,6 +24,11 @@ fi
 : "${DEVBOX_BASE_IMAGE:=ubuntu:24.04}"
 export DEVBOX_BASE_IMAGE
 
+# Let Docker parse the optional file; never evaluate its contents as shell code.
+if [[ -f .ai.env ]]; then
+  export DEVBOX_ENV_ARG="--env-file=$PWD/.ai.env"
+fi
+
 if [[ ${1:-} == --pull-base ]]; then
   docker pull "$DEVBOX_BASE_IMAGE"
   shift
