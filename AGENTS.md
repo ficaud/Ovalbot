@@ -4,6 +4,12 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-12 — OB-01 : dates de revente à cheval sur deux années
+
+- `SEASON_START` pilote l’URL LNR et les dates de revente sans année
+  (juillet à juin). Sans horaire, le lien reste actif jusqu’à la fin du
+  dernier jour annoncé à Paris. Tests à date fixe dans le parser et SQLite.
+
 ### 2026-12-11 — Devcontainer : mise à jour du SDK Busyport et AI Actions
 
 - `dev-jfi` contient `busyport-ai` et le label complet sur GHCR en amd64 et

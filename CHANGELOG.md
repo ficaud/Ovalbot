@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ghcr.io/busymoood/docker-ide`) as an overlay picked by the developer in
   `.env.devbox`.
 
+### Fixed
+- OB-01: Resolve yearless resale dates in the LNR season and monitor untimed matches through the end of their last advertised day in Paris.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added
