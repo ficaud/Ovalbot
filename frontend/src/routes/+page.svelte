@@ -87,12 +87,24 @@
     delete storedRequests[matchId];
   }
 
-  async function refreshMatches() {
-    loading = true;
+  let matchLoad = 0;
+  let matchError = $state(false);
+
+  async function refreshMatches(modalId?: number) {
+    const team = selected;
+    const load = ++matchLoad;
+    loading = modalId === undefined;
+    matchError = false;
     try {
-      matches = await getTeamMatches(selected);
+      const next = await getTeamMatches(team);
+      if (load !== matchLoad || team !== selected) return;
+      matches = next;
+      const updated = next.find((m) => m.id === modalId);
+      if (updated) requestModal?.updateMatch(updated);
+    } catch {
+      if (load === matchLoad && modalId === undefined) matchError = true;
     } finally {
-      loading = false;
+      if (load === matchLoad) loading = false;
     }
   }
 
@@ -101,13 +113,7 @@
   // bot claimed seats while the page was open.
   async function openRequest(match: MatchView) {
     requestModal?.open(match, requests[match.id] ?? null, storedRequests[match.id]);
-    try {
-      matches = await getTeamMatches(selected);
-      const updated = matches.find((m) => m.id === match.id);
-      if (updated) requestModal?.updateMatch(updated);
-    } catch {
-      // Keep the values already shown rather than blanking the modal.
-    }
+    await refreshMatches(match.id);
   }
 
   async function toggleNotification(match: MatchView) {
@@ -163,8 +169,11 @@
       <select
         id="team-select"
         class="input"
-        bind:value={selected}
-        onchange={refreshMatches}
+        value={selected}
+        onchange={(event) => {
+          selected = event.currentTarget.value;
+          void refreshMatches();
+        }}
       >
         {#each teams as team (team.id)}
           <option value={team.id}>{team.name}</option>
@@ -174,6 +183,8 @@
 
     {#if loading}
       <p class="muted">Loading…</p>
+    {:else if matchError}
+      <p role="alert">Could not load matches. <button onclick={() => refreshMatches()}>Retry</button></p>
     {:else if matches.length === 0}
       <div class="card">
         <p class="muted">No upcoming home matches for this team.</p>
