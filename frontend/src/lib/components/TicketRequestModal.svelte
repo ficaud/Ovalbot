@@ -3,7 +3,8 @@
     MatchView,
     TicketKind,
     TicketRequestDraft,
-    TicketRequestStatus
+    TicketRequestStatus,
+    TicketRequestView
   } from '#lib/types';
 
   const MAX_SINGLE = 10;
@@ -18,7 +19,7 @@
   }: {
     onsave: (draft: TicketRequestDraft) => Promise<void>;
     onremove: (matchId: number) => Promise<void>;
-    onpaid: (matchId: number) => Promise<void>;
+    onpaid: (matchId: number, reservation: string) => Promise<TicketRequestView>;
     onretry: (matchId: number) => Promise<void>;
   } = $props();
 
@@ -37,6 +38,14 @@
   let retrying = $state(false);
   let serverError = $state('');
   let status = $state<TicketRequestStatus | undefined>(undefined);
+  let stored = $state<TicketRequestView>();
+  let now = $state(0);
+  let busy = $derived(saving || removing || retrying || confirming);
+  $effect(() => {
+    if (!stored?.reservations.length) return;
+    const timer = setInterval(() => now = Math.floor(Date.now() / 1000), 1000);
+    return () => clearInterval(timer);
+  });
 
   // A request that left `pending` can no longer be modified (the backend answers 409).
   let locked = $derived(status !== undefined && status !== 'pending');
@@ -88,7 +97,7 @@
   export function open(
     selected: MatchView,
     draft: TicketRequestDraft | null,
-    existingStatus?: TicketRequestStatus
+    existing?: TicketRequestView
   ) {
     match = selected;
     hasExisting = draft !== null;
@@ -97,7 +106,9 @@
     singlePrice = toEuros(draft?.single.maxPriceCents ?? null);
     duoPrice = toEuros(draft?.duo.maxPriceCents ?? null);
     groupPlaces = draft?.group.places ?? 4;
-    status = existingStatus;
+    stored = existing;
+    now = Math.floor(Date.now() / 1000);
+    status = existing?.status;
     saving = false;
     removing = false;
     confirming = false;
@@ -157,13 +168,13 @@
     }
   }
 
-  async function confirmPaid() {
-    if (!match || confirming || retrying || status !== 'accepted') return;
+  async function confirmPaid(id: string) {
+    if (!match || busy) return;
     confirming = true;
     serverError = '';
     try {
-      await onpaid(match.id);
-      status = 'purchased';
+      stored = await onpaid(match.id, id);
+      status = stored.status;
     } catch (err) {
       serverError = err instanceof Error ? err.message : 'Failed to confirm the purchase';
     } finally {
@@ -178,6 +189,7 @@
     serverError = '';
     try {
       await onretry(match.id);
+      stored = undefined;
       status = 'pending';
     } catch (err) {
       serverError = err instanceof Error ? err.message : 'Failed to retry the request';
@@ -187,10 +199,11 @@
   }
 </script>
 
-<dialog bind:this={dialogEl} class="modal">
+<dialog bind:this={dialogEl} class="modal" onclose={() => stored = undefined}
+  oncancel={(event) => { if (busy) event.preventDefault(); }}>
   <div class="modal__head">
     <h2>Ticket request</h2>
-    <button class="modal__close" type="button" aria-label="Close" onclick={close}>&times;</button>
+    <button class="modal__close" type="button" aria-label="Close" disabled={busy} onclick={close}>&times;</button>
   </div>
 
   {#if match}
@@ -201,12 +214,25 @@
     <div class="alert alert-error">{serverError}</div>
   {/if}
 
+  {#if stored?.paid}
+    <p class="alert alert-success">Payment confirmed for {stored.paid} seat(s).</p>
+  {/if}
+  {#if stored?.reservations.length}
+    <div class="alert alert-info">
+      <strong>Payment confirmation required</strong>
+      <p>Pay on the official ticketing site, then confirm each paid pack here within
+        20 minutes of its addition. Unconfirmed seats expire and the bot may look for replacements.</p>
+      {#each stored.reservations as pack (pack.id)}
+        {@const remaining = pack.expires_at - now}
+        <p>Pack #{pack.pack_id} · {pack.seats} seat(s) ·
+          {remaining > 0 ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')} left` : 'Expired — reopen to refresh'}</p>
+        <button class="btn btn-primary" type="button" disabled={busy || remaining <= 0}
+          onclick={() => confirmPaid(pack.id)}>I paid for pack #{pack.pack_id}</button>
+      {/each}
+    </div>
+  {/if}
   {#if locked && status}
     {#if status === 'accepted'}
-      <div class="alert alert-info">
-        Every ordered seat is in your cart on the billetterie. Pay within the 20-minute window,
-        then confirm your purchase here.
-      </div>
       <p class="hint">
         Retry releases the seats the bot tracked and lets it look for seats again — do it once
         your cart is empty or expired.
@@ -224,7 +250,7 @@
     {/if}
   {/if}
 
-  <fieldset class="options" disabled={locked}>
+  <fieldset class="options" disabled={locked || busy}>
     <legend>Choose one option for this match.</legend>
 
     <div class="option" class:option--active={kind === 'single'}>
@@ -358,7 +384,7 @@
         class="btn btn-danger"
         type="button"
         onclick={remove}
-        disabled={saving || removing}
+        disabled={busy}
       >
         {removing ? 'Removing…' : 'Remove request'}
       </button>
@@ -377,7 +403,7 @@
           class="btn btn-primary"
           type="button"
           onclick={save}
-          disabled={error !== '' || saving || removing}
+          disabled={error !== '' || busy}
         >
           {saving ? 'Saving…' : 'Save request'}
         </button>
@@ -390,14 +416,6 @@
           title="Release the seats tracked by the bot and let it try again"
         >
           {retrying ? 'Retrying…' : 'Retry'}
-        </button>
-        <button
-          class="btn btn-primary"
-          type="button"
-          onclick={confirmPaid}
-          disabled={confirming || retrying}
-        >
-          {confirming ? 'Confirming…' : 'I paid'}
         </button>
       {:else if status === 'failed'}
         <button

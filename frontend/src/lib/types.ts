@@ -79,6 +79,8 @@ export type TicketRequestStatus =
   | 'cancelled';
 
 export interface TicketRequestView {
+  paid: number;
+  reservations: { id: string; pack_id: number; seats: number; expires_at: number }[];
   match_id: number;
   kind: TicketKind;
   quantity: number | null;

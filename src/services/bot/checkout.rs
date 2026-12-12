@@ -286,19 +286,19 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
         {
             Ok(()) => {
                 added += tickets.len();
-                for ticket in &tickets {
-                    match purchases::claim_seat(&state.pool, match_id, pack_id, ticket, user_id)
-                        .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => tracing::warn!(
+                match purchases::claim_pack(&state.pool, match_id, pack_id, &tickets, user_id).await
+                {
+                    Ok(true) => {}
+                    result => {
+                        tracing::error!(
                             user_id,
                             match_id,
                             pack_id,
-                            ticket_id = %ticket,
-                            "checkout: seat added but already claimed in DB (site won the race)"
-                        ),
-                        Err(e) => tracing::warn!("checkout: failed to record claim: {e}"),
+                            ?result,
+                            "cart added but reservation not recorded"
+                        );
+                        hard_failure = true;
+                        break;
                     }
                 }
                 tracing::info!(

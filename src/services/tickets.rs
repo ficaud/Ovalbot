@@ -175,6 +175,24 @@ pub struct TicketRequestView {
     pub created_at: String,
     /// Last modification timestamp (RFC 3339).
     pub updated_at: String,
+    /// Unpaid packs that can be confirmed separately.
+    #[sqlx(skip)]
+    pub reservations: Vec<Reservation>,
+    /// Confirmed seats already counted toward this order.
+    #[sqlx(default)]
+    pub paid: i64,
+}
+
+/// A pack awaiting the user's explicit payment confirmation.
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct Reservation {
+    #[serde(skip)]
+    match_id: i64,
+    pub id: String,
+    pub pack_id: i64,
+    pub seats: i64,
+    /// UTC Unix seconds, shared by every ticket in this pack.
+    pub expires_at: i64,
 }
 
 /// Outcome of [`remove`]: distinguishes the plain "ok" from the two requests
@@ -299,16 +317,117 @@ pub async fn list_for_user(
     pool: &SqlitePool,
     user_id: i64,
 ) -> Result<Vec<TicketRequestView>, AppError> {
-    let views = sqlx::query_as::<_, TicketRequestView>(
-        "SELECT match_id, kind, quantity, max_price_cents, places, status, created_at, updated_at \
-         FROM ticket_requests \
+    expire_unpaid(pool).await?;
+    let mut tx = pool.begin().await?;
+    let mut views = sqlx::query_as::<_, TicketRequestView>(
+        "SELECT r.*, (SELECT count(*) FROM ticket_offers o WHERE o.match_id = r.match_id \
+            AND o.claimed_by = r.user_id AND o.purchased_at IS NOT NULL) AS paid \
+         FROM ticket_requests r \
          WHERE user_id = ? \
          ORDER BY match_id",
     )
     .bind(user_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    let packs = sqlx::query_as::<_, Reservation>(
+        "SELECT match_id, reservation_id AS id, pack_id, count(*) AS seats, expires_at \
+         FROM ticket_offers WHERE claimed_by = ? AND expires_at > unixepoch() \
+         GROUP BY match_id, reservation_id, expires_at ORDER BY expires_at, pack_id",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for pack in packs {
+        if let Some(view) = views.iter_mut().find(|r| r.match_id == pack.match_id) {
+            view.reservations.push(pack);
+        }
+    }
     Ok(views)
+}
+
+/// Release elapsed unpaid holds and reopen only previously complete carts.
+/// A failed login still requires a manual retry; finished matches stay closed.
+pub async fn expire_unpaid(pool: &SqlitePool) -> Result<u64, AppError> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM ticket_offers WHERE expires_at <= unixepoch())",
+    )
+    .fetch_one(pool)
+    .await?
+    {
+        return Ok(0);
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE ticket_requests AS r SET status='pending', updated_at=? \
+        WHERE status='accepted' AND EXISTS (SELECT 1 FROM ticket_offers o \
+        WHERE o.match_id=r.match_id AND o.claimed_by=r.user_id AND o.expires_at <= unixepoch())",
+    )
+    .bind(crate::common::time::now())
+    .execute(&mut *tx)
+    .await?;
+    let released = sqlx::query(
+        "UPDATE ticket_offers SET claimed_by=NULL, reservation_id=NULL, expires_at=NULL \
+        WHERE expires_at <= unixepoch() AND purchased_at IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(released)
+}
+
+/// Pay exactly the pack shown in the modal, never a later wave.
+pub async fn confirm_pack(
+    pool: &SqlitePool,
+    user_id: i64,
+    match_id: i64,
+    id: &str,
+) -> Result<StatusOutcome, AppError> {
+    expire_unpaid(pool).await?;
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE ticket_offers SET purchased_at=unixepoch(), expires_at=NULL \
+        WHERE claimed_by=? AND match_id=? AND reservation_id=? AND expires_at > unixepoch() \
+        AND EXISTS (SELECT 1 FROM ticket_requests r WHERE r.user_id=claimed_by \
+        AND r.match_id=ticket_offers.match_id AND r.status IN ('accepted','pending','failed'))",
+    )
+    .bind(user_id)
+    .bind(match_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        let paid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ticket_offers \
+            WHERE claimed_by=? AND match_id=? AND reservation_id=? AND purchased_at IS NOT NULL)",
+        )
+        .bind(user_id)
+        .bind(match_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        return Ok(if paid {
+            StatusOutcome::Already
+        } else {
+            StatusOutcome::Refused
+        });
+    }
+    sqlx::query(
+        "UPDATE ticket_requests AS r SET status='purchased', updated_at=? \
+        WHERE user_id=? AND match_id=? AND (SELECT COUNT(*) FROM ticket_offers o \
+        WHERE o.match_id=r.match_id AND o.claimed_by=r.user_id AND o.purchased_at IS NOT NULL) \
+        >= COALESCE(quantity, places, 2)",
+    )
+    .bind(crate::common::time::now())
+    .bind(user_id)
+    .bind(match_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusOutcome::Moved)
 }
 
 // ============================== STATUS MOVES ==============================
@@ -383,22 +502,36 @@ pub async fn mark_purchased(
     user_id: i64,
     match_id: i64,
 ) -> Result<StatusOutcome, AppError> {
+    expire_unpaid(pool).await?;
+    let mut tx = pool.begin().await?;
     let now = crate::common::time::now();
     let moved = sqlx::query_scalar::<_, i64>(
         "UPDATE ticket_requests SET status = 'purchased', updated_at = ? \
          WHERE user_id = ? AND match_id = ? AND status = 'accepted' \
+         AND NOT EXISTS (SELECT 1 FROM ticket_offers o WHERE o.match_id=ticket_requests.match_id \
+         AND o.claimed_by=ticket_requests.user_id AND o.expires_at <= unixepoch()) \
          RETURNING match_id",
     )
     .bind(&now)
     .bind(user_id)
     .bind(match_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
     if moved.is_some() {
+        sqlx::query(
+            "UPDATE ticket_offers SET purchased_at=unixepoch(), expires_at=NULL \
+            WHERE claimed_by=? AND match_id=? AND purchased_at IS NULL",
+        )
+        .bind(user_id)
+        .bind(match_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         tracing::info!(user_id, match_id, "ticket request confirmed purchased");
         return Ok(StatusOutcome::Moved);
     }
+    tx.rollback().await?;
     inspect_status(pool, user_id, match_id, TicketStatus::Purchased).await
 }
 
@@ -443,8 +576,8 @@ pub async fn reset(
     }
 
     let released = sqlx::query(
-        "UPDATE ticket_offers SET claimed_by = NULL \
-         WHERE match_id = ? AND claimed_by = ?",
+        "UPDATE ticket_offers SET claimed_by = NULL, expires_at=NULL, reservation_id=NULL \
+         WHERE match_id = ? AND claimed_by = ? AND purchased_at IS NULL",
     )
     .bind(match_id)
     .bind(user_id)
@@ -511,9 +644,9 @@ pub async fn expire_stale(
         .await?;
 
     let mut released_stmt =
-        QueryBuilder::new("UPDATE ticket_offers SET claimed_by = NULL WHERE match_id IN (");
+        QueryBuilder::new("UPDATE ticket_offers SET claimed_by = NULL, expires_at=NULL, reservation_id=NULL WHERE match_id IN (");
     push_ids(&mut released_stmt, finished_match_ids);
-    released_stmt.push(") AND claimed_by IS NOT NULL");
+    released_stmt.push(") AND claimed_by IS NOT NULL AND purchased_at IS NULL");
     let released = released_stmt
         .build()
         .execute(&mut *tx)

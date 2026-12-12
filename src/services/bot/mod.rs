@@ -87,6 +87,10 @@ pub fn spawn(state: AppState) {
             in_quiet = Some(quiet_now);
             discover_home(&state, &club, home_secs, &mut last_refresh).await;
             expire_finished_requests(&state).await;
+            if let Err(e) = tickets::expire_unpaid(&state.pool).await {
+                tracing::warn!("failed to expire unpaid reservations: {e}");
+                continue;
+            }
             poll_links(&state, quiet_now).await;
         }
     });
