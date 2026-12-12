@@ -454,13 +454,13 @@ async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool) {
 /// # Returns
 /// The subset of `seats` whose `(pack_id, ticket_id)` is in `fresh`.
 fn seats_matching<'a>(seats: &'a [Seat], fresh: &[OfferKey]) -> Vec<&'a Seat> {
-    let keys: Vec<(u64, String)> = fresh
+    let keys: std::collections::HashSet<_> = fresh
         .iter()
-        .map(|key| (key.pack_id, key.ticket_id.clone()))
+        .map(|key| (key.pack_id, key.ticket_id.as_str()))
         .collect();
     seats
         .iter()
-        .filter(|s| keys.contains(&(s.id.pack_id, s.id.ticket_id.clone())))
+        .filter(|s| keys.contains(&(s.id.pack_id, s.id.ticket_id.as_str())))
         .collect()
 }
 
@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].id.ticket_id, "43");
 
-        let all_fresh = vec![
+        let mut all_fresh = vec![
             OfferKey {
                 pack_id: 1001,
                 ticket_id: "42".to_string(),
@@ -577,7 +577,10 @@ mod tests {
                 ticket_id: "43".to_string(),
             },
         ];
-        assert_eq!(seats_matching(&seats, &all_fresh).len(), 2);
+        all_fresh.reverse();
+        let kept = seats_matching(&seats, &all_fresh);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].id.ticket_id, "42");
         assert!(seats_matching(&seats, &[]).is_empty());
     }
 
