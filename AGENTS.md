@@ -4,6 +4,12 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-12 — CI : fichier `.ai.env` facultatif
+
+- `devbox-up.sh` transmet le chemin absolu de `.ai.env` uniquement si ce
+  fichier existe à la racine du clone. En CI, Docker reçoit seulement
+  `--env=DEEPSEEK_API_KEY`, sans dépendance au chemin du poste local.
+
 ### 2026-12-12 — Intégration des 18 correctifs sur dev/jfi
 
 - Migrations 0018/0019 : confirmation par pack, échéance de 20 minutes,

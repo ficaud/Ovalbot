@@ -9,3 +9,4 @@ node_modules/
 *.sqlite
 .env
 .env.devbox
+.ai.env
