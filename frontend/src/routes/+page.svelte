@@ -8,6 +8,7 @@
     TicketRequestView
   } from '#lib/types';
   import {
+    ApiError,
     deleteRequest,
     getNotifications,
     getTeamMatches,
@@ -34,6 +35,9 @@
   let pending: number[] = $state([]);
   let requests = $state<Record<number, TicketRequestDraft>>({});
   let storedRequests = $state<Record<number, TicketRequestView>>({});
+  let requestsLoading = $state(true);
+  let requestsError = $state<'session' | 'network' | null>(null);
+  let calendarError = $state(false);
 
   let settingsModal: ReturnType<typeof NotificationSettingsModal> | undefined;
   let shopModal: ReturnType<typeof ShopCredentialsModal> | undefined;
@@ -132,20 +136,38 @@
     }
   }
 
-  onMount(async () => {
-    const [teamList, notifications, stored] = await Promise.all([
-      getTeams(),
-      getNotifications(),
-      // Non-critical: the page stays usable if the session just expired.
-      listRequests().catch(() => [])
-    ]);
-    teams = teamList;
-    subscribed = notifications;
-    requests = Object.fromEntries(
-      stored.map((view) => [view.match_id, toTicketRequestDraft(view)])
-    );
-    storedRequests = Object.fromEntries(stored.map((view) => [view.match_id, view]));
-    await refreshMatches();
+  async function loadRequests() {
+    requestsLoading = true;
+    requestsError = null;
+    try {
+      const stored = await listRequests();
+      requests = Object.fromEntries(
+        stored.map((view) => [view.match_id, toTicketRequestDraft(view)])
+      );
+      storedRequests = Object.fromEntries(stored.map((view) => [view.match_id, view]));
+      return true;
+    } catch (error) {
+      requestsError = error instanceof ApiError && error.status === 401 ? 'session' : 'network';
+      return false;
+    } finally {
+      requestsLoading = false;
+    }
+  }
+
+  async function loadCalendar() {
+    calendarError = false;
+    try {
+      [teams, subscribed] = await Promise.all([getTeams(), getNotifications()]);
+      await refreshMatches();
+    } catch {
+      calendarError = true;
+    }
+  }
+
+  onMount(() => {
+    if (data.user.status !== 'active') return;
+    void loadRequests();
+    void loadCalendar();
   });
 </script>
 
@@ -181,7 +203,16 @@
       </select>
     </div>
 
-    {#if loading}
+    {#if requestsError === 'session'}
+      <p role="alert">Your session expired. <a href="/login" data-sveltekit-reload>Sign in again</a></p>
+    {:else if requestsError}
+      <p role="alert">Could not load ticket requests. <button onclick={loadRequests}>Retry</button></p>
+    {:else if requestsLoading}
+      <p role="status">Loading ticket requests…</p>
+    {/if}
+    {#if calendarError}
+      <p role="alert">Could not load calendar. <button onclick={loadCalendar}>Retry</button></p>
+    {:else if loading || !teams.length}
       <p class="muted">Loading…</p>
     {:else if matchError}
       <p role="alert">Could not load matches. <button onclick={() => refreshMatches()}>Retry</button></p>
@@ -219,7 +250,7 @@
                   class="bell"
                   class:bell--active={requests[match.id] !== undefined}
                   type="button"
-                  disabled={!isRequestable(match)}
+                  disabled={requestsLoading || !!requestsError || !isRequestable(match)}
                   aria-label="Ticket request"
                   title={isRequestable(match)
                     ? 'Ticket request'
