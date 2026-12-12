@@ -12,7 +12,7 @@ use common::{
 };
 use ovalbot::common::crypto::SecretKey;
 use ovalbot::services::accounts::shop::set_credentials;
-use ovalbot::services::bot::checkout::{execute_plans, CartShop, CheckoutTarget, CART_URL};
+use ovalbot::services::bot::checkout::{self, CartShop, CheckoutTarget, CART_URL};
 use ovalbot::services::bot::purchases::PlanCheckout;
 use ovalbot::services::calendar::CalendarService;
 use ovalbot::services::channels::telegram::{RealBroadcastBotFactory, TelegramConfig};
@@ -85,12 +85,23 @@ async fn offered(pool: &SqlitePool, seats: &[&Seat]) {
 /// A plan for one user, as the matcher would emit it.
 fn plan(user_id: i64, kind: TicketKind, total: u32, seats: Vec<Seat>) -> PlanCheckout {
     PlanCheckout {
+        request_id: String::new(),
         user_id,
         match_id: MATCH,
         kind,
         total,
         seats,
     }
+}
+
+/// Attach the generation that the real matcher reads when planning.
+async fn execute_plans(state: &AppState, target: &CheckoutTarget, mut plans: Vec<PlanCheckout>) {
+    for plan in &mut plans {
+        plan.request_id = list_for_user(&state.pool, plan.user_id).await.unwrap()[0]
+            .request_id
+            .clone();
+    }
+    checkout::execute_plans(state, target, plans).await;
 }
 
 fn target() -> CheckoutTarget {
@@ -132,6 +143,7 @@ fn state(
     dry_run: bool,
 ) -> AppState {
     AppState {
+        orders: Default::default(),
         pool,
         mailer,
         telegram,
@@ -165,6 +177,41 @@ async fn claimed(pool: &SqlitePool, user_id: i64) -> i64 {
 }
 
 // ============================== FLAGS & CREDENTIALS ==============================
+
+#[sqlx::test]
+async fn replaced_plan_cannot_touch_the_shop(pool: SqlitePool) {
+    let user = insert_active_user(&pool, "stale@example.com").await;
+    profile(&pool, user, true, None).await;
+    let original = upsert(&pool, user, MATCH, &TicketRequestInput::Group { places: 4 })
+        .await
+        .unwrap();
+    let mut stale = plan(
+        user,
+        TicketKind::Group,
+        4,
+        vec![seat("s1", "15.00", "PELOUSE")],
+    );
+    stale.request_id = original.request_id;
+    upsert(&pool, user, MATCH, &TicketRequestInput::Group { places: 3 })
+        .await
+        .unwrap();
+    let shop = Arc::new(RecordingShop::new());
+    let state = state(
+        pool.clone(),
+        Arc::new(RecordingMailer::new()),
+        Arc::new(RecordingTelegram::new()),
+        shop.clone(),
+        false,
+    );
+    checkout::execute_plans(&state, &target(), vec![stale]).await;
+    assert!(shop.logins.lock().unwrap().is_empty());
+    assert_eq!(status(&pool, user).await, TicketStatus::Pending);
+    let guard = state.orders.acquire(user, MATCH).unwrap();
+    assert!(state.orders.acquire(user, MATCH).is_err());
+    assert!(state.orders.acquire(user, MATCH + 1).is_ok());
+    drop(guard);
+    assert!(state.orders.acquire(user, MATCH).is_ok());
+}
 
 // Dry-run: the plan is logged, the shop is never contacted, nothing is
 // claimed and nobody is notified — the request keeps waiting.

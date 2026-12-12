@@ -198,13 +198,30 @@ pub async fn execute_plans(state: &AppState, target: &CheckoutTarget, plans: Vec
     }
 }
 
+/// Fail closed if a pending order was edited, removed or recreated during login.
+async fn still_pending(state: &AppState, plan: &PlanCheckout) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ticket_requests WHERE user_id=? \
+        AND match_id=? AND request_id=? AND status='pending')",
+    )
+    .bind(plan.user_id)
+    .bind(plan.match_id)
+    .bind(&plan.request_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot revalidate checkout plan");
+        false
+    })
+}
+
 /// Executes one plan: credentials, login, seat adds, claims, notification and
 /// final status. Never panics and never propagates errors — every failure is
 /// logged and reflected in the request status.
 async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanCheckout) {
     let user_id = plan.user_id;
     let match_id = plan.match_id;
-    if plan.seats.is_empty() {
+    if plan.seats.is_empty() || !still_pending(state, plan).await {
         return;
     }
 
@@ -268,7 +285,9 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
             tracing::warn!(user_id, match_id, "checkout login failed: {e}");
             // Login refused: nothing can be added, this is terminal. The alert
             // still reports what earlier waves left in the cart.
-            close_request(state, user_id, match_id, false).await;
+            if !close_request(state, plan, false).await {
+                return;
+            }
             let claimed = claimed_total(state, match_id, user_id).await.unwrap_or(0);
             let alert = wave_alert(target, 0, claimed, plan.total, true);
             notifications::notify_cart_ready(state, user_id, &alert).await;
@@ -276,9 +295,16 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
         }
     };
 
+    let Ok(guard) = state.orders.acquire(user_id, match_id) else {
+        tracing::debug!(user_id, match_id, "order is being modified");
+        return;
+    };
     let mut added = 0usize;
     let mut hard_failure = false;
     for (pack_id, tickets) in group_packs(&plan.seats) {
+        if !still_pending(state, plan).await {
+            return;
+        }
         let price_range = pack_price_range(&plan.seats, pack_id);
         match session
             .add_pack(&target.resale_link, pack_id, &tickets, price_range)
@@ -286,7 +312,15 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
         {
             Ok(()) => {
                 added += tickets.len();
-                match purchases::claim_pack(&state.pool, match_id, pack_id, &tickets, user_id).await
+                match purchases::claim_pack(
+                    &state.pool,
+                    match_id,
+                    pack_id,
+                    &tickets,
+                    user_id,
+                    Some(&plan.request_id),
+                )
+                .await
                 {
                     Ok(true) => {}
                     result => {
@@ -361,42 +395,33 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
         plan.total,
         hard_failure,
     );
-    notifications::notify_cart_ready(state, user_id, &alert).await;
-
     if hard_failure {
-        close_request(state, user_id, match_id, false).await;
-        return;
+        close_request(state, plan, false).await;
+    } else if claims.is_some_and(|count| count >= plan.total as usize) {
+        close_request(state, plan, true).await;
     }
-
-    // Completion: the ordered total is in the cart. Only a count that was
-    // actually read can close the request.
-    match claims {
-        Some(claimed) if claimed >= usize::try_from(plan.total).unwrap_or(usize::MAX) => {
-            close_request(state, user_id, match_id, true).await;
-        }
-        Some(claimed) => tracing::debug!(
-            user_id,
-            match_id,
-            claimed,
-            total = plan.total,
-            "checkout wave done, request still pending"
-        ),
-        None => tracing::debug!(
-            user_id,
-            match_id,
-            "checkout wave done, completion postponed (claim count unreadable)"
-        ),
-    }
+    drop(guard);
+    notifications::notify_cart_ready(state, user_id, &alert).await;
 }
 
 /// Closes a request (`accepted` on completion, `failed` on a terminal error);
 /// a request already moved by somebody else only logs.
-async fn close_request(state: &AppState, user_id: i64, match_id: i64, accepted: bool) {
-    let moved = if accepted {
-        tickets::accept(&state.pool, user_id, match_id).await
+async fn close_request(state: &AppState, plan: &PlanCheckout, accepted: bool) -> bool {
+    let (user_id, match_id) = (plan.user_id, plan.match_id);
+    let status = if accepted {
+        tickets::TicketStatus::Accepted
     } else {
-        tickets::fail(&state.pool, user_id, match_id).await
+        tickets::TicketStatus::Failed
     };
+    let moved = tickets::transition(
+        &state.pool,
+        user_id,
+        match_id,
+        status,
+        Some(&plan.request_id),
+    )
+    .await;
+    let changed = matches!(moved, Ok(true));
     match moved {
         Ok(true) => tracing::info!(
             user_id,
@@ -411,6 +436,7 @@ async fn close_request(state: &AppState, user_id: i64, match_id: i64, accepted: 
         ),
         Err(e) => tracing::warn!("checkout: failed to close request: {e}"),
     }
+    changed
 }
 
 /// Groups a plan's seats into their atomic resale packs, preserving the

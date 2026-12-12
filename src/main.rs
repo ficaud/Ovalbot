@@ -117,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let state = AppState {
+        orders: Default::default(),
         pool,
         mailer: mailer::from_env(),
         telegram: telegram::from_env(),

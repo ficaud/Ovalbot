@@ -394,6 +394,7 @@ pub fn build_state(
     // The checkout stays disabled by default for the test state builders; the
     // checkout tests assemble their own state with the flags they need.
     AppState {
+        orders: Default::default(),
         pool,
         mailer,
         telegram,

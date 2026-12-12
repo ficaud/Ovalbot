@@ -62,6 +62,8 @@ use crate::services::tickets::{OfferKey, TicketKind};
 /// claim progress, as fetched by the internal candidate query.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct PurchaseCandidate {
+    /// Request generation used for all conditional checkout writes.
+    pub request_id: String,
     /// User who made the request (`users.id`).
     pub user_id: i64,
     /// Shop email the checkout will log in with; `None` = no credentials
@@ -87,6 +89,8 @@ pub struct PurchaseCandidate {
 /// shop cart. The seat list is fully owned (cloned from the parsed listing).
 #[derive(Debug, Clone)]
 pub struct PlanCheckout {
+    /// Generation observed by the matcher before any network calls.
+    pub request_id: String,
     /// User whose credentials and cart the checkout will use.
     pub user_id: i64,
     /// LNR match id the request and the seats belong to.
@@ -224,6 +228,7 @@ pub async fn plan_checkouts_with_fresh(
                 TicketKind::Notify => 0,
             };
             plans.push(PlanCheckout {
+                request_id: candidate.request_id,
                 user_id: candidate.user_id,
                 match_id,
                 kind,
@@ -692,7 +697,8 @@ pub async fn claimed_count(
     user_id: i64,
 ) -> Result<i64, AppError> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM current_ticket_claims WHERE match_id = ? AND claimed_by = ?",
+        "SELECT COUNT(*) FROM current_ticket_claims WHERE match_id = ? AND claimed_by = ? \
+         AND (expires_at IS NULL OR expires_at > unixepoch())",
     )
     .bind(match_id)
     .bind(user_id)
@@ -722,7 +728,15 @@ pub async fn claim_seat(
     ticket_id: &str,
     user_id: i64,
 ) -> Result<bool, AppError> {
-    claim_pack(pool, match_id, pack_id, &[ticket_id.to_owned()], user_id).await
+    claim_pack(
+        pool,
+        match_id,
+        pack_id,
+        &[ticket_id.to_owned()],
+        user_id,
+        None,
+    )
+    .await
 }
 
 /// Give every seat of one successful add the same confirmation ID and deadline.
@@ -732,6 +746,7 @@ pub(super) async fn claim_pack(
     pack_id: u64,
     tickets: &[String],
     user_id: i64,
+    generation: Option<&str>,
 ) -> Result<bool, AppError> {
     let id = hex::encode(rand::random::<[u8; 16]>());
     let expires = time::OffsetDateTime::now_utc().unix_timestamp() + 20 * 60;
@@ -740,7 +755,9 @@ pub(super) async fn claim_pack(
         let changed = sqlx::query(
             "UPDATE ticket_offers SET claimed_by = ?, reservation_id = ?, expires_at = ?, \
              claim_request_id=(SELECT request_id FROM ticket_requests WHERE user_id=? AND match_id=?) \
-             WHERE match_id = ? AND pack_id = ? AND ticket_id = ? AND claimed_by IS NULL",
+             WHERE match_id = ? AND pack_id = ? AND ticket_id = ? AND claimed_by IS NULL \
+             AND (? IS NULL OR EXISTS (SELECT 1 FROM ticket_requests r WHERE r.request_id=? \
+                 AND r.match_id=ticket_offers.match_id AND r.user_id=? AND r.status='pending'))",
         )
         .bind(user_id)
         .bind(&id)
@@ -750,6 +767,9 @@ pub(super) async fn claim_pack(
         .bind(match_id)
         .bind(pack_id as i64)
         .bind(ticket)
+        .bind(generation)
+        .bind(generation)
+        .bind(user_id)
         .execute(&mut *tx)
         .await?;
         if changed.rows_affected() != 1 {
@@ -776,7 +796,7 @@ async fn candidate_requests(
     match_id: i64,
 ) -> Result<Vec<PurchaseCandidate>, AppError> {
     let rows = sqlx::query_as::<_, PurchaseCandidate>(
-        "SELECT tr.user_id, u.shop_email, tr.kind, tr.quantity, tr.max_price_cents, \
+        "SELECT tr.request_id, tr.user_id, u.shop_email, tr.kind, tr.quantity, tr.max_price_cents, \
              tr.places, tr.created_at, \
              (SELECT COUNT(*) FROM current_ticket_claims t \
               WHERE t.match_id = tr.match_id AND t.claimed_by = tr.user_id) AS claimed \
@@ -961,6 +981,7 @@ mod tests {
         claimed: i64,
     ) -> PurchaseCandidate {
         PurchaseCandidate {
+            request_id: String::new(),
             user_id: 1,
             shop_email: credentials.then(|| "shop@example.com".to_string()),
             kind: TicketKind::Single,
@@ -974,6 +995,7 @@ mod tests {
 
     fn group_candidate(places: u8, credentials: bool, claimed: i64) -> PurchaseCandidate {
         PurchaseCandidate {
+            request_id: String::new(),
             user_id: 1,
             shop_email: credentials.then(|| "shop@example.com".to_string()),
             kind: TicketKind::Group,
@@ -987,6 +1009,7 @@ mod tests {
 
     fn duo_candidate(max_price_cents: u32, credentials: bool, claimed: i64) -> PurchaseCandidate {
         PurchaseCandidate {
+            request_id: String::new(),
             user_id: 1,
             shop_email: credentials.then(|| "shop@example.com".to_string()),
             kind: TicketKind::Duo,
