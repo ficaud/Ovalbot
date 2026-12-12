@@ -159,6 +159,9 @@ pub enum TicketStatus {
 /// payload columns unused by `kind` are `None`).
 #[derive(Debug, Clone, FromRow, Serialize)]
 pub struct TicketRequestView {
+    /// Opaque generation, replaced on an effective change or recreation.
+    #[serde(skip)]
+    pub request_id: String,
     /// LNR match id the request targets (the bot resolves offers to it too).
     pub match_id: i64,
     /// Buying mode; drives which payload columns are set.
@@ -171,7 +174,7 @@ pub struct TicketRequestView {
     pub places: Option<u8>,
     /// Lifecycle state (`pending` until Phase 4 claims or closes it).
     pub status: TicketStatus,
-    /// First-insert timestamp (RFC 3339), preserved across updates.
+    /// Start of this generation's place in the queue.
     pub created_at: String,
     /// Last modification timestamp (RFC 3339).
     pub updated_at: String,
@@ -222,7 +225,7 @@ pub enum StatusOutcome {
 
 /// Insert the request, or update the existing one while it is still `pending`.
 ///
-/// `created_at` is preserved on update. Returns `TicketRequestLocked` when the
+/// An identical save retains the generation and priority. Returns `TicketRequestLocked` when the
 /// stored request has already left the `pending` state.
 pub async fn upsert(
     pool: &SqlitePool,
@@ -237,18 +240,20 @@ pub async fn upsert(
     let now = crate::common::time::now();
     let (kind, quantity, max_price_cents, places) = input.columns();
 
+    let mut tx = pool.begin().await?;
     let view = sqlx::query_as::<_, TicketRequestView>(
         "INSERT INTO ticket_requests \
-             (user_id, match_id, kind, quantity, max_price_cents, places, status, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) \
+             (user_id, match_id, kind, quantity, max_price_cents, places, status, created_at, updated_at, request_id) \
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, lower(hex(randomblob(16)))) \
          ON CONFLICT(user_id, match_id) DO UPDATE SET \
              kind = excluded.kind, \
              quantity = excluded.quantity, \
              max_price_cents = excluded.max_price_cents, \
              places = excluded.places, \
-             updated_at = excluded.updated_at \
-         WHERE ticket_requests.status = 'pending' \
-         RETURNING match_id, kind, quantity, max_price_cents, places, status, created_at, updated_at",
+             updated_at = excluded.updated_at, created_at = excluded.created_at, request_id = excluded.request_id \
+         WHERE ticket_requests.status = 'pending' AND (kind, quantity, max_price_cents, places) \
+            IS NOT (excluded.kind, excluded.quantity, excluded.max_price_cents, excluded.places) \
+         RETURNING *",
     )
     .bind(user_id)
     .bind(match_id)
@@ -258,16 +263,35 @@ pub async fn upsert(
     .bind(places)
     .bind(&now)
     .bind(&now)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(view) = view {
+        release_unpaid(&mut tx, user_id, match_id).await?;
+        tx.commit().await?;
+        tracing::info!(user_id, match_id, "new ticket request generation");
+        return Ok(view);
+    }
+    let view = sqlx::query_as::<_, TicketRequestView>(
+        "SELECT * FROM ticket_requests WHERE user_id=? AND match_id=? AND status='pending'",
+    )
+    .bind(user_id)
+    .bind(match_id)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::TicketRequestLocked)?;
-
-    if view.created_at == now {
-        tracing::info!(user_id, match_id, "ticket request created");
-    } else {
-        tracing::info!(user_id, match_id, "ticket request updated");
-    }
+    tx.commit().await?;
     Ok(view)
+}
+
+/// Discard unpaid holds locally without touching confirmed purchase history.
+async fn release_unpaid(
+    tx: &mut sqlx::SqliteConnection,
+    user_id: i64,
+    match_id: i64,
+) -> Result<u64, AppError> {
+    Ok(sqlx::query("UPDATE ticket_offers SET claimed_by=NULL, claim_request_id=NULL, \
+        expires_at=NULL, reservation_id=NULL WHERE match_id=? AND claimed_by=? AND purchased_at IS NULL")
+        .bind(match_id).bind(user_id).execute(tx).await?.rows_affected())
 }
 
 /// Delete the request while it is still `pending`.
@@ -280,6 +304,7 @@ pub async fn remove(
     user_id: i64,
     match_id: i64,
 ) -> Result<RemoveOutcome, AppError> {
+    let mut tx = pool.begin().await?;
     let removed = sqlx::query_scalar::<_, i64>(
         "DELETE FROM ticket_requests \
          WHERE user_id = ? AND match_id = ? AND status = 'pending' \
@@ -287,13 +312,16 @@ pub async fn remove(
     )
     .bind(user_id)
     .bind(match_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
     if removed.is_some() {
+        release_unpaid(&mut tx, user_id, match_id).await?;
+        tx.commit().await?;
         tracing::info!(user_id, match_id, "ticket request removed");
         return Ok(RemoveOutcome::Removed);
     }
+    tx.rollback().await?;
 
     // Either the request does not exist, or it is no longer pending.
     let status: Option<TicketStatus> =
@@ -320,7 +348,7 @@ pub async fn list_for_user(
     expire_unpaid(pool).await?;
     let mut tx = pool.begin().await?;
     let mut views = sqlx::query_as::<_, TicketRequestView>(
-        "SELECT r.*, (SELECT count(*) FROM ticket_offers o WHERE o.match_id = r.match_id \
+        "SELECT r.*, (SELECT count(*) FROM current_ticket_claims o WHERE o.match_id = r.match_id \
             AND o.claimed_by = r.user_id AND o.purchased_at IS NOT NULL) AS paid \
          FROM ticket_requests r \
          WHERE user_id = ? \
@@ -331,7 +359,7 @@ pub async fn list_for_user(
     .await?;
     let packs = sqlx::query_as::<_, Reservation>(
         "SELECT match_id, reservation_id AS id, pack_id, count(*) AS seats, expires_at \
-         FROM ticket_offers WHERE claimed_by = ? AND expires_at > unixepoch() \
+         FROM current_ticket_claims WHERE claimed_by = ? AND expires_at > unixepoch() \
          GROUP BY match_id, reservation_id, expires_at ORDER BY expires_at, pack_id",
     )
     .bind(user_id)
@@ -349,9 +377,12 @@ pub async fn list_for_user(
 /// Release elapsed unpaid holds and reopen only previously complete carts.
 /// A failed login still requires a manual retry; finished matches stay closed.
 pub async fn expire_unpaid(pool: &SqlitePool) -> Result<u64, AppError> {
+    // Both updates must see the same cutoff even across a second boundary.
+    let cutoff = time::OffsetDateTime::now_utc().unix_timestamp();
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM ticket_offers WHERE expires_at <= unixepoch())",
+        "SELECT EXISTS(SELECT 1 FROM ticket_offers WHERE expires_at <= ?)",
     )
+    .bind(cutoff)
     .fetch_one(pool)
     .await?
     {
@@ -361,15 +392,17 @@ pub async fn expire_unpaid(pool: &SqlitePool) -> Result<u64, AppError> {
     sqlx::query(
         "UPDATE ticket_requests AS r SET status='pending', updated_at=? \
         WHERE status='accepted' AND EXISTS (SELECT 1 FROM ticket_offers o \
-        WHERE o.match_id=r.match_id AND o.claimed_by=r.user_id AND o.expires_at <= unixepoch())",
+        WHERE o.match_id=r.match_id AND o.claimed_by=r.user_id AND o.expires_at <= ?)",
     )
     .bind(crate::common::time::now())
+    .bind(cutoff)
     .execute(&mut *tx)
     .await?;
     let released = sqlx::query(
-        "UPDATE ticket_offers SET claimed_by=NULL, reservation_id=NULL, expires_at=NULL \
-        WHERE expires_at <= unixepoch() AND purchased_at IS NULL",
+        "UPDATE ticket_offers SET claimed_by=NULL, claim_request_id=NULL, reservation_id=NULL, expires_at=NULL \
+         WHERE expires_at <= ? AND purchased_at IS NULL",
     )
+    .bind(cutoff)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -417,7 +450,7 @@ pub async fn confirm_pack(
     }
     sqlx::query(
         "UPDATE ticket_requests AS r SET status='purchased', updated_at=? \
-        WHERE user_id=? AND match_id=? AND (SELECT COUNT(*) FROM ticket_offers o \
+        WHERE user_id=? AND match_id=? AND (SELECT COUNT(*) FROM current_ticket_claims o \
         WHERE o.match_id=r.match_id AND o.claimed_by=r.user_id AND o.purchased_at IS NOT NULL) \
         >= COALESCE(quantity, places, 2)",
     )
@@ -575,15 +608,7 @@ pub async fn reset(
         return inspect_status(pool, user_id, match_id, TicketStatus::Pending).await;
     }
 
-    let released = sqlx::query(
-        "UPDATE ticket_offers SET claimed_by = NULL, expires_at=NULL, reservation_id=NULL \
-         WHERE match_id = ? AND claimed_by = ? AND purchased_at IS NULL",
-    )
-    .bind(match_id)
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let released = release_unpaid(&mut tx, user_id, match_id).await?;
     tx.commit().await?;
 
     tracing::info!(

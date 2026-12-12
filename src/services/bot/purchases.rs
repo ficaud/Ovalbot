@@ -692,7 +692,7 @@ pub async fn claimed_count(
     user_id: i64,
 ) -> Result<i64, AppError> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM ticket_offers WHERE match_id = ? AND claimed_by = ?",
+        "SELECT COUNT(*) FROM current_ticket_claims WHERE match_id = ? AND claimed_by = ?",
     )
     .bind(match_id)
     .bind(user_id)
@@ -738,12 +738,15 @@ pub(super) async fn claim_pack(
     let mut tx = pool.begin().await?;
     for ticket in tickets {
         let changed = sqlx::query(
-            "UPDATE ticket_offers SET claimed_by = ?, reservation_id = ?, expires_at = ? \
+            "UPDATE ticket_offers SET claimed_by = ?, reservation_id = ?, expires_at = ?, \
+             claim_request_id=(SELECT request_id FROM ticket_requests WHERE user_id=? AND match_id=?) \
              WHERE match_id = ? AND pack_id = ? AND ticket_id = ? AND claimed_by IS NULL",
         )
         .bind(user_id)
         .bind(&id)
         .bind(expires)
+        .bind(user_id)
+        .bind(match_id)
         .bind(match_id)
         .bind(pack_id as i64)
         .bind(ticket)
@@ -775,7 +778,7 @@ async fn candidate_requests(
     let rows = sqlx::query_as::<_, PurchaseCandidate>(
         "SELECT tr.user_id, u.shop_email, tr.kind, tr.quantity, tr.max_price_cents, \
              tr.places, tr.created_at, \
-             (SELECT COUNT(*) FROM ticket_offers t \
+             (SELECT COUNT(*) FROM current_ticket_claims t \
               WHERE t.match_id = tr.match_id AND t.claimed_by = tr.user_id) AS claimed \
          FROM ticket_requests tr \
          JOIN users u ON u.id = tr.user_id \
