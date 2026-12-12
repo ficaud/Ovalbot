@@ -815,34 +815,42 @@ fn format_cents(cents: u32) -> String {
 /// Parses a resale price string into whole cents.
 ///
 /// Tolerates the shapes the site prints (`"49.00"`, `"59"`, `"1 240,50 €"`,
-/// spaces / non-breaking spaces in thousands separators): digits plus one
-/// decimal separator; the separator is the **last** `,`/`.` of the cleaned
-/// string (everything before it regroups as the integer part). A price that
+/// spaces / non-breaking spaces in thousands separators). Rejects ambiguous
+/// formats instead of stripping signs, labels or extra decimals. A price that
 /// parses to `0` cents is treated as un-parsable (a free seat is a page
 /// anomaly, not a real offer).
 ///
 /// # Returns
 /// Price in cents, or `None` when no price can be extracted.
 pub fn parse_price_cents(raw: &str) -> Option<u32> {
-    // Commas become decimal dots; everything else non-numeric disappears.
-    let digits_sep: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
-        .map(|c| if c == ',' { '.' } else { c })
-        .collect();
-    let (int_part, frac_part) = match digits_sep.rsplit_once('.') {
-        Some((int_part, frac)) => (int_part, frac.chars().take(2).collect::<String>()),
-        None => (digits_sep.as_str(), String::new()),
+    let raw = raw.trim();
+    let amount = raw.strip_suffix('€').unwrap_or(raw).trim_end();
+    let (integer, fraction) = match amount.split_once([',', '.']) {
+        Some((whole, decimals))
+            if (1..=2).contains(&decimals.len())
+                && decimals.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (
+                whole,
+                decimals.parse::<u32>().ok()? * if decimals.len() == 1 { 10 } else { 1 },
+            )
+        }
+        Some(_) => return None,
+        None => (amount, 0),
     };
-    let int_digits: String = int_part.chars().filter(|c| c.is_ascii_digit()).collect();
-    if int_digits.is_empty() && frac_part.is_empty() {
+    let mut groups = integer.split([' ', '\u{a0}', '\u{202f}']).peekable();
+    let first = groups.next()?;
+    if !first.bytes().all(|b| b.is_ascii_digit()) || (groups.peek().is_some() && first.len() > 3) {
         return None;
     }
-    let whole: u32 = int_digits.parse().unwrap_or(0);
-    let frac_padded = format!("{frac_part:0<2}");
-    let cents = whole
-        .checked_mul(100)?
-        .checked_add(frac_padded.parse::<u32>().ok()?)?;
+    let mut whole = first.parse::<u32>().ok()?;
+    for group in groups {
+        if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        whole = whole.checked_mul(1000)?.checked_add(group.parse().ok()?)?;
+    }
+    let cents = whole.checked_mul(100)?.checked_add(fraction)?;
     (cents > 0).then_some(cents)
 }
 
@@ -1017,12 +1025,27 @@ mod tests {
         assert_eq!(parse_price_cents("59,50"), Some(5950));
         assert_eq!(parse_price_cents("49.00 €"), Some(4900));
         assert_eq!(parse_price_cents("1 240,50 €"), Some(124_050));
+        assert_eq!(parse_price_cents("1\u{202f}240,5 €"), Some(124_050));
     }
 
     // Junk / zero prices are rejected (parse failure, not "free seat").
     #[test]
     fn rejects_unparsable_prices() {
-        for bad in ["", "gratuit", "0", "0.00", "€"] {
+        for bad in [
+            "",
+            "gratuit",
+            "0",
+            "0.00",
+            "€",
+            "-15.00",
+            "49.999",
+            "abc15xyz",
+            "1 24",
+            "1.2.3",
+            "49.",
+            "4294967296.50",
+            "42949673.01",
+        ] {
             assert_eq!(parse_price_cents(bad), None, "{bad:?} should not parse");
         }
     }
