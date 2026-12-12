@@ -14,15 +14,9 @@
 //! 3. log in ([`CartShop::login`]) and add each planned **pack**
 //!    ([`CartSession::add_pack`]) — a resale pack is atomic, so one POST per
 //!    pack, carrying every ticket of it;
-//! 4. a successful add is recorded with [`crate::services::bot::purchases::claim_seat`]
-//!    for every ticket of the pack (the anti-double-claim of the progressive
-//!    fill);
-//! 5. each wave ends with a notification carrying the cumulative
-//!    `claims/total` progress (email + Telegram) — the 20-minute cart window
-//!    makes every wave actionable;
-//! 6. the request is closed `accepted` once the total is claimed, or `failed`
-//!    on a refused shop login; every other error is shop churn, retried on the
-//!    next wave.
+//! 4. record each confirmed pack with a shared 20-minute payment window;
+//! 5. update the request status before queueing its cumulative progress;
+//! 6. let the notification worker handle email and Telegram independently.
 //!
 //! `SeatGone` / `WaitingQueue` are normal resale churn: the seat is skipped,
 //! the wave continues with the others, and the request stays `pending` for the
@@ -30,16 +24,16 @@
 //! retried later too (the resale page is rendered by BigPipe, so a page without
 //! the add-to-cart machinery is usually transient): the wave stops where it
 //! stands, whatever was already added is reported, and the request stays
-//! `pending`. Only a **refused login** ends the request as `failed`.
+//! `pending`. A refused login or an unrecordable shop success stops the order.
 
 use async_trait::async_trait;
 use parser::core::seat::Seat;
 use parser::interface::curl::checkout::{CheckoutError, ShopSession, SHOP_BASE};
 
+use super::dispatch::Dispatch;
 use crate::services::accounts::shop;
 use crate::services::bot::purchases::{self, PlanCheckout};
 use crate::services::channels::alerts::CartAlert;
-use crate::services::notifications;
 use crate::services::state::AppState;
 use crate::services::tickets;
 
@@ -192,9 +186,15 @@ fn is_retryable(error: &CheckoutError) -> bool {
 /// * `state` — pool, shop key and the injected [`CartShop`].
 /// * `target` — the encounter the seats come from (notification text).
 /// * `plans` — matcher decisions for this wave, in serving order.
-pub async fn execute_plans(state: &AppState, target: &CheckoutTarget, plans: Vec<PlanCheckout>) {
+/// * `alerts` — shared delivery queues, independent of the checkout loop.
+pub async fn execute_plans(
+    state: &AppState,
+    target: &CheckoutTarget,
+    plans: Vec<PlanCheckout>,
+    alerts: &Dispatch,
+) {
     for plan in plans {
-        execute_plan(state, target, &plan).await;
+        execute_plan(state, target, &plan, alerts).await;
     }
 }
 
@@ -218,7 +218,12 @@ async fn still_pending(state: &AppState, plan: &PlanCheckout) -> bool {
 /// Executes one plan: credentials, login, seat adds, claims, notification and
 /// final status. Never panics and never propagates errors — every failure is
 /// logged and reflected in the request status.
-async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanCheckout) {
+async fn execute_plan(
+    state: &AppState,
+    target: &CheckoutTarget,
+    plan: &PlanCheckout,
+    alerts: &Dispatch,
+) {
     let user_id = plan.user_id;
     let match_id = plan.match_id;
     if plan.seats.is_empty() || !still_pending(state, plan).await {
@@ -290,7 +295,7 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
             }
             let claimed = claimed_total(state, match_id, user_id).await.unwrap_or(0);
             let alert = wave_alert(target, 0, claimed, plan.total, true);
-            notifications::notify_cart_ready(state, user_id, &alert).await;
+            alerts.cart(user_id, alert);
             return;
         }
     };
@@ -401,7 +406,7 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
         close_request(state, plan, true).await;
     }
     drop(guard);
-    notifications::notify_cart_ready(state, user_id, &alert).await;
+    alerts.cart(user_id, alert);
 }
 
 /// Closes a request (`accepted` on completion, `failed` on a terminal error);

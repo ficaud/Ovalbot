@@ -23,6 +23,7 @@
 //! it actually inserts are logged, so a restart never re-announces old seats.
 
 pub mod checkout;
+pub mod dispatch;
 pub mod matching;
 pub mod purchases;
 pub mod quiet_hours;
@@ -39,9 +40,9 @@ use scanner::app::scan::{discover, fetch_seats};
 
 use crate::services::bot::resale::{ScanStatus, ScanTarget};
 use crate::services::channels::alerts::{SeatAlert, SeatBrief};
-use crate::services::notifications;
 use crate::services::state::AppState;
 use crate::services::tickets::{self, OfferKey};
+use dispatch::Dispatch;
 
 // ============================== SCAN LOOP ==============================
 
@@ -65,6 +66,7 @@ pub fn spawn(state: AppState) {
         "bot scan enabled: resale poll every {poll_secs}s, home discovery every {home_secs}s"
     );
     tokio::spawn(async move {
+        let alerts = Dispatch::start(&state);
         let mut interval = tokio::time::interval(Duration::from_secs(poll_secs));
         // Last successful home discovery, to pace the next one. Empty at
         // startup so the first tick discovers immediately (cold start).
@@ -91,7 +93,7 @@ pub fn spawn(state: AppState) {
                 tracing::warn!("failed to expire unpaid reservations: {e}");
                 continue;
             }
-            poll_links(&state, quiet_now).await;
+            poll_links(&state, quiet_now, &alerts).await;
         }
     });
 }
@@ -246,7 +248,7 @@ fn resolve_encounters(encounters: &[Encounter], events: &[calendar::Event]) -> V
 ///
 /// Fetch/dB failures warn and continue — one broken link cannot skip the
 /// others.
-async fn poll_links(state: &AppState, is_quiet_hours: bool) {
+async fn poll_links(state: &AppState, is_quiet_hours: bool, alerts: &Dispatch) {
     let targets = match resale::links_to_scan(&state.pool).await {
         Ok(targets) => targets,
         Err(e) => {
@@ -259,7 +261,7 @@ async fn poll_links(state: &AppState, is_quiet_hours: bool) {
         return;
     }
     for target in &targets {
-        poll_one(state, target, is_quiet_hours).await;
+        poll_one(state, target, is_quiet_hours, alerts).await;
     }
 }
 
@@ -267,7 +269,7 @@ async fn poll_links(state: &AppState, is_quiet_hours: bool) {
 /// the seat fetch, the durable recording, the purchase phase and finally the
 /// (best-effort) alert. Purchase comes before alerting so a slow notification
 /// channel cannot cost the resale window.
-async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool) {
+async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool, alerts: &Dispatch) {
     let poll_started = Instant::now();
     let encounter = target.to_encounter();
 
@@ -396,7 +398,7 @@ async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool) {
                     resale_link: target.resale_link.clone(),
                 };
                 if state.cart_enabled && !is_quiet_hours {
-                    checkout::execute_plans(state, &checkout_target, plans).await;
+                    checkout::execute_plans(state, &checkout_target, plans, alerts).await;
                 } else if is_quiet_hours {
                     tracing::info!(
                         event_id,
@@ -438,7 +440,7 @@ async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool) {
                 })
                 .collect(),
         };
-        notifications::notify_new_seats(state, event_id, &alert).await;
+        alerts.seats(event_id, alert);
     }
 
     mark_and_continue(state, target, status).await;

@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.env.devbox`.
 
 ### Fixed
+- Checkout: expire unpaid packs, support explicit partial confirmations and
+  invalidate stale plans on request changes. Verify Duo positions, prices,
+  quiet hours and pack-specific shop responses.
+- Home: refresh payment status before editing, show personal claim counts,
+  recover from request load errors and discard outdated match lists.
+- Bot: record offer waves transactionally, index fresh seats, guard zero scan
+  intervals and dispatch notifications independently with bounded email timeouts.
+- Authentication: move Argon2 work to a bounded blocking pool.
 - OB-01: Resolve yearless resale dates in the LNR season and monitor untimed matches through the end of their last advertised day in Paris.
 
 ## [1.1.0] - 2026-11-22

@@ -146,9 +146,20 @@ The backend reads these environment variables:
 | `QUIET_HOURS_END` | 8*60 | End of the quiet hours window (when there is not purcahse attempt from the bot) |
 | `PROXY_TRUSTED` | `false` | Set `true` only when the app sits behind a proxy you control: the rate limiter (`/api/register`, `/api/login`) then identifies clients by the `CF-Connecting-IP` header (Cloudflare Tunnel — set by the edge, unforgeable) or, absent, the first `X-Forwarded-For` entry (classic Nginx/Caddy). Default: the socket peer IP. |
 
-With `CART_ENABLED=true`, a request is only closed as `failed` on a refused shop
-login. Seat-gone, waiting queue, network, expired-form and missing add-to-cart
-context errors all leave it `pending` for the next wave.
+With `CART_ENABLED=true`, pay on the official site, then **confirm each paid
+pack in OvalBot within 20 minutes of its addition**. Reopen the match's
+ticket request to see the countdown. Without confirmation the bot looks for
+replacements on subsequent eligible waves. Previously unpaid reservations
+get a final 20-minute window when migration 0018 runs.
+
+Changing a pending order resets its priority and quota. Changing or removing
+it releases unpaid holds in OvalBot only; check the official cart separately.
+An edit during a shop add may return 409; reopen the request to refresh it.
+A refused login or a shop success that cannot be recorded stops the order.
+
+Cart and resale alerts have separate in-memory queues (64 events each).
+Slow delivery does not block checkout. Overflow is logged and the new alert
+is discarded. Queued notifications do not survive a restart.
 
 ### Telegram broadcast channel (admin only)
 

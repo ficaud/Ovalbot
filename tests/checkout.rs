@@ -13,6 +13,7 @@ use common::{
 use ovalbot::common::crypto::SecretKey;
 use ovalbot::services::accounts::shop::set_credentials;
 use ovalbot::services::bot::checkout::{self, CartShop, CheckoutTarget, CART_URL};
+use ovalbot::services::bot::dispatch::Dispatch;
 use ovalbot::services::bot::purchases::PlanCheckout;
 use ovalbot::services::calendar::CalendarService;
 use ovalbot::services::channels::telegram::{RealBroadcastBotFactory, TelegramConfig};
@@ -101,7 +102,9 @@ async fn execute_plans(state: &AppState, target: &CheckoutTarget, mut plans: Vec
             .request_id
             .clone();
     }
-    checkout::execute_plans(state, target, plans).await;
+    let alerts = Dispatch::start(state);
+    checkout::execute_plans(state, target, plans, &alerts).await;
+    alerts.drain().await;
 }
 
 fn target() -> CheckoutTarget {
@@ -203,7 +206,9 @@ async fn replaced_plan_cannot_touch_the_shop(pool: SqlitePool) {
         shop.clone(),
         false,
     );
-    checkout::execute_plans(&state, &target(), vec![stale]).await;
+    let alerts = Dispatch::start(&state);
+    checkout::execute_plans(&state, &target(), vec![stale], &alerts).await;
+    alerts.drain().await;
     assert!(shop.logins.lock().unwrap().is_empty());
     assert_eq!(status(&pool, user).await, TicketStatus::Pending);
     let guard = state.orders.acquire(user, MATCH).unwrap();
@@ -406,6 +411,64 @@ async fn dry_run_without_vault_stays_quiet(pool: SqlitePool) {
 
 // A wave that completes a Single order: claim recorded, request accepted,
 // one cart notification per channel.
+#[sqlx::test]
+async fn blocked_mail_does_not_delay_the_second_order(pool: SqlitePool) {
+    use tokio::time::{timeout, Duration};
+    let mailer = Arc::new(RecordingMailer {
+        cart_gate: Some(tokio::sync::Semaphore::new(0)),
+        ..RecordingMailer::new()
+    });
+    let state = state(
+        pool.clone(),
+        mailer.clone(),
+        Arc::new(RecordingTelegram::new()),
+        Arc::new(RecordingShop::new()),
+        false,
+    );
+    let mut plans = Vec::new();
+    let mut users = Vec::new();
+    for id in ["1", "2"] {
+        let user = insert_active_user(&pool, &format!("u{id}@example.com")).await;
+        users.push(user);
+        profile(&pool, user, true, None).await;
+        let order = upsert(
+            &pool,
+            user,
+            MATCH,
+            &TicketRequestInput::Single {
+                quantity: 1,
+                max_price_cents: 5000,
+            },
+        )
+        .await
+        .unwrap();
+        let ticket = seat(id, "45.00", "A");
+        offered(&pool, &[&ticket]).await;
+        let mut next = plan(user, TicketKind::Single, 1, vec![ticket]);
+        next.request_id = order.request_id;
+        plans.push(next);
+    }
+    let alerts = Dispatch::start(&state);
+    let limit = Duration::from_secs(3);
+    timeout(
+        limit,
+        checkout::execute_plans(&state, &target(), plans, &alerts),
+    )
+    .await
+    .unwrap();
+    for user in users {
+        assert_eq!(status(&pool, user).await, TicketStatus::Accepted);
+    }
+    assert!(mailer.cart_alerts.lock().unwrap().is_empty());
+    let gate = mailer.cart_gate.as_ref().unwrap();
+    gate.add_permits(2);
+    timeout(limit, alerts.drain()).await.unwrap();
+    let sent = mailer.cart_alerts.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].0, "u1@example.com");
+    assert_eq!(sent[1].0, "u2@example.com");
+}
+
 #[sqlx::test]
 async fn completed_wave_claims_accepts_and_notifies(pool: SqlitePool) {
     let user = insert_active_user(&pool, "a@example.com").await;
