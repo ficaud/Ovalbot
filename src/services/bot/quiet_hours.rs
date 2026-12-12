@@ -31,6 +31,10 @@ pub enum QuietChange {
     Ended,
 }
 
+/// Shared configuration; each guard evaluates it against a fresh Paris clock.
+pub(crate) static WINDOW: std::sync::LazyLock<QuietHours> =
+    std::sync::LazyLock::new(QuietHours::from_env);
+
 /// Detects a phase change between two consecutive loop ticks.
 ///
 /// The loop owns the previous state (no global, no mutable field on

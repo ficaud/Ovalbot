@@ -55,7 +55,7 @@ pub fn spawn(state: AppState) {
         return;
     }
 
-    let quiet = quiet_hours::QuietHours::from_env();
+    let quiet = *quiet_hours::WINDOW;
 
     let club = club_manager::stade_rochelais();
     let poll_secs = scan_interval(env_u64("BOT_SCAN_INTERVAL_SECS", 60));
