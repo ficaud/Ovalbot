@@ -178,6 +178,7 @@ fn is_retryable(error: &CheckoutError) -> bool {
         error,
         CheckoutError::SeatGone(_)
             | CheckoutError::Paused
+            | CheckoutError::UnknownVerdict(_)
             | CheckoutError::WaitingQueue
             | CheckoutError::Network(_)
             | CheckoutError::ExpiredForm
@@ -325,7 +326,7 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
                 // Network / expired form: the shop is momentarily unusable.
                 // Stop here; what was already added stays reported, and the
                 // request keeps waiting for the next wave.
-                tracing::debug!(user_id, match_id, "checkout wave postponed: {e}");
+                tracing::warn!(user_id, match_id, "checkout wave postponed: {e}");
                 break;
             }
             Err(e) => {

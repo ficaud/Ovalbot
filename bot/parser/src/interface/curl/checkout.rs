@@ -25,9 +25,8 @@
 //!   a listing is actually present, and the escaped slider markup is read from
 //!   the raw HTML (fallback: the pack's own price span).
 //! - The add verdict comes from the AJAX command list: the pack row gains
-//!   `added-to-cart` (or its JSON says `is_already_in_cart`, or the response
-//!   ends with `refreshCartTimeout`). Anything else maps to
-//!   [`CheckoutError::SeatGone`] — the pack never reached the cart.
+//!   `added-to-cart` for the exact submitted pack. A global cart refresh
+//!   cannot confirm a specific add.
 //! - A stale/invalid-session rejection is detected by its body markers
 //!   ("périmé" / `alert-danger` + `formulaire`) → [`CheckoutError::ExpiredForm`].
 //! - Sessions are deliberately short-lived: the cookie jar lives in a temp
@@ -71,6 +70,8 @@ const OUT_OF_STOCK_MARKER: &str = "product-not-on-sale-info";
 /// attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutError {
+    /// The shop returned no reliable verdict for the submitted pack.
+    UnknownVerdict(String),
     /// Local checkout window closed before the POST.
     Paused,
     /// A transport-level failure (timeout, connection reset, HTTP ≥ 400).
@@ -98,6 +99,9 @@ impl std::fmt::Display for CheckoutError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CheckoutError::Paused => f.write_str("checkout paused"),
+            CheckoutError::UnknownVerdict(detail) => {
+                write!(f, "unconfirmed cart response: {detail}")
+            }
             CheckoutError::Network(e) => f.write_str(&format!("network error: {e}")),
             CheckoutError::Login(e) => f.write_str(&format!("shop login failed: {e}")),
             CheckoutError::MissingContext => {
@@ -866,40 +870,60 @@ impl ShopSession {
             return Err(CheckoutError::ExpiredForm);
         }
 
-        // Step 6: the AJAX command list is the only trustworthy verdict — an
-        // accepted add re-renders the pack `added-to-cart`; anything else means
-        // the pack was gone between the plan and the POST.
-        if !pack_added(&response, pack_id) {
-            log::debug!("[CHECKOUT] pack {pack_id} add not confirmed by the response");
-            dump.finish("rejected", Some(&html), Some(&response));
-            return Err(CheckoutError::SeatGone(format!(
-                "rejected: {}",
-                verdict_diagnostic(&response, pack_id)
-            )));
+        match pack_verdict(&response, pack_id) {
+            PackVerdict::Added => {
+                dump.finish("added", Some(&html), Some(&response));
+                Ok(())
+            }
+            PackVerdict::Unavailable => {
+                dump.finish("rejected", Some(&html), Some(&response));
+                Err(CheckoutError::SeatGone(format!(
+                    "rejected: {}",
+                    verdict_diagnostic(&response, pack_id)
+                )))
+            }
+            PackVerdict::Unknown => {
+                dump.finish("unknown", Some(&html), Some(&response));
+                Err(CheckoutError::UnknownVerdict(verdict_diagnostic(
+                    &response, pack_id,
+                )))
+            }
         }
-        dump.finish("added", Some(&html), Some(&response));
-        Ok(())
     }
 }
 
-/// Whether the add-to-cart AJAX response confirms the pack landed in the cart.
-///
-/// Success markers captured live on 2026-11-01 (pack 34720): the pack row gets
-/// the `added-to-cart` class, its re-rendered JSON carries
-/// `is_already_in_cart`, and the response ends with `refreshCartTimeout`. A
-/// response with none of them is a rejection, mapped to `SeatGone` (the next
-/// wave re-plans).
-///
-/// # Arguments
-/// * `response` - The AJAX response body
-/// * `pack_id` - The pack that was submitted
-/// # Returns
-/// `true` when the response carries a success marker for that pack
-fn pack_added(response: &str, pack_id: u64) -> bool {
-    response.contains(&pack_id.to_string())
-        && (response.contains("added-to-cart")
-            || response.contains("is_already_in_cart")
-            || response.contains("refreshCartTimeout"))
+/// Evidence returned by the shop for one specific pack.
+#[derive(Debug, PartialEq, Eq)]
+enum PackVerdict {
+    Added,
+    Unavailable,
+    Unknown,
+}
+
+/// Require the captured row-level command; explicit refusals win regardless of order.
+fn pack_verdict(response: &str, pack_id: u64) -> PackVerdict {
+    let Ok(commands) = serde_json::from_str::<Vec<serde_json::Value>>(response) else {
+        return PackVerdict::Unknown;
+    };
+    let row = format!(r#"[data-resale-pack="{pack_id}"]"#);
+    let id = pack_id.to_string();
+    let mut verdict = PackVerdict::Unknown;
+    for cmd in commands {
+        match cmd["command"].as_str() {
+            Some("setResalePackUnavailable") if cmd["data"] == id || cmd["data"] == pack_id => {
+                return PackVerdict::Unavailable;
+            }
+            Some("invoke")
+                if cmd["method"] == "addClass"
+                    && cmd["selector"].as_str().is_some_and(|s| s.contains(&row))
+                    && cmd["args"][0] == "added-to-cart" =>
+            {
+                verdict = PackVerdict::Added
+            }
+            _ => {}
+        }
+    }
+    verdict
 }
 
 /// Compact, log-safe fingerprint of an add-to-cart AJAX response.
@@ -1442,7 +1466,7 @@ mod tests {
     }
 
     // A response that carries no success marker (pack gone / rejected).
-    const ADD_REJECTED: &str = r#"[{"command":"update_build_id","old":"form-a","new":"form-b"}]"#;
+    const ADD_REJECTED: &str = r#"[{"command":"setResalePackUnavailable","data":"33850"}]"#;
     const ADD_EXPIRED: &str =
         r#"{"markup":"<div class=\"alert-danger\">Un message formulaire</div>"}"#;
     const QUEUED: &str = "Move to waiting queue";
@@ -1678,10 +1702,22 @@ mod tests {
     #[test]
     fn pack_added_reads_the_live_success_response() {
         let live = r#"[{"command":"update_build_id","old":"form-a","new":"form-b"},{"command":"insert","method":"replaceWith","selector":".js-show-temp-cart-wrapper .ticket-form-footer-container","data":"\u003Cdiv class=\u0022total-price\u0022\u003E49\u00a0\u20ac\u003C\/div\u003E"},{"command":"invoke","selector":".js-resale-listing-table tr[data-resale-pack=\u002234720\u0022] .resale-pack-details","method":"addClass","args":["added-to-cart"]},{"command":"redrawListingRow","data":"34720"},{"command":"refreshCartTimeout","data":1498}]"#;
-        assert!(pack_added(live, 34720));
-        assert!(!pack_added(live, 11111));
-        assert!(!pack_added(ADD_REJECTED, 34720));
-        assert!(!pack_added("[]", 34720));
+        assert_eq!(pack_verdict(live, 34720), PackVerdict::Added);
+        assert_eq!(pack_verdict(live, 3472), PackVerdict::Unknown);
+        assert_eq!(pack_verdict(ADD_REJECTED, 33850), PackVerdict::Unavailable);
+        for body in [
+            "[]",
+            "<html>",
+            "{",
+            r#"[{"command":"settings","data":"34720"},{"command":"refreshCartTimeout"}]"#,
+        ] {
+            assert_eq!(pack_verdict(body, 34720), PackVerdict::Unknown);
+        }
+        let conflict = live.replace(
+            r#""command":"refreshCartTimeout","data":1498"#,
+            r#""command":"setResalePackUnavailable","data":34720"#,
+        );
+        assert_eq!(pack_verdict(&conflict, 34720), PackVerdict::Unavailable);
     }
 
     // A rejected verdict carries the Drupal command list and the informative
@@ -1860,7 +1896,7 @@ mod tests {
             page("<html>connecté</html>", 200),
             page(BASKET_AUTHENTICATED, 200),
             page(&*FIXTURE_OUT_OF_STOCK, 200),
-            page(ADD_REJECTED, 200),
+            page("[]", 200),
         ]);
         let session = ShopSession::login(&base, "a@b.c", "x").expect("login");
         let err = session
@@ -1871,10 +1907,7 @@ mod tests {
                 ("44.00".into(), "44".into()),
             )
             .expect_err("must fail");
-        assert!(
-            matches!(&err, CheckoutError::SeatGone(reason) if reason.starts_with("rejected:")),
-            "{err}"
-        );
+        assert!(matches!(&err, CheckoutError::UnknownVerdict(_)), "{err}");
         // 4 login requests + 1 page fetch + 1 rejected POST.
         assert_eq!(requests.lock().expect("log").len(), 6);
     }
