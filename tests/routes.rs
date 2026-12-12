@@ -898,7 +898,7 @@ async fn team_matches_reports_the_bot_seats_seen(pool: SqlitePool) {
     assert_eq!(matches.len(), 2);
     assert_eq!(matches[0]["id"], 11864);
     assert_eq!(matches[0]["stats"]["seats_seen"], 2);
-    assert_eq!(matches[0]["stats"]["seats_claimed"], 1);
+    assert_eq!(matches[0]["stats"]["seats_claimed"], 0);
     assert_eq!(matches[1]["id"], 11877);
     assert_eq!(matches[1]["stats"], serde_json::Value::Null);
 }

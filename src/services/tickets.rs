@@ -891,8 +891,8 @@ pub struct SeatCounts {
 ///
 /// Every distinct `(match_id, pack_id, ticket_id)` row counts exactly once
 /// (the `ticket_offers` primary key), whatever the number of scans that saw
-/// it. `claimed` counts the rows whose `claimed_by` is set (a `reset` clears
-/// it, so a released seat stops being claimed). Matches never seen on resale
+/// it. `claimed` counts only this user's paid seats and live reservations.
+/// Matches never seen on resale
 /// are simply absent from the map.
 ///
 /// # Returns
@@ -900,11 +900,16 @@ pub struct SeatCounts {
 ///
 /// # Errors
 /// `AppError::Sqlx` on query failure.
-pub async fn seats_stats_counts(pool: &SqlitePool) -> Result<HashMap<i64, SeatCounts>, AppError> {
+pub async fn seats_stats_counts(
+    pool: &SqlitePool,
+    user_id: i64,
+) -> Result<HashMap<i64, SeatCounts>, AppError> {
     let rows = sqlx::query_as::<_, (i64, i64, i64)>(
-        "SELECT match_id, COUNT(*), COUNT(claimed_by) \
+        "SELECT match_id, COUNT(*), COUNT(*) FILTER (WHERE claimed_by=? \
+            AND (purchased_at IS NOT NULL OR expires_at > unixepoch())) \
          FROM ticket_offers GROUP BY match_id",
     )
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
     Ok(rows

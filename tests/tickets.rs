@@ -393,7 +393,7 @@ async fn record_offers_without_seats_is_a_noop(pool: SqlitePool) {
 #[sqlx::test]
 async fn seats_stats_counts_group_and_count_claims(pool: SqlitePool) {
     let user = insert_active_user(&pool, "claimer@example.com").await;
-    let mut counts = seats_stats_counts(&pool).await.unwrap();
+    let mut counts = seats_stats_counts(&pool, user).await.unwrap();
     assert!(counts.is_empty());
 
     let seats = vec![resale_seat(33727, "49255"), resale_seat(33728, "49256")];
@@ -421,7 +421,16 @@ async fn seats_stats_counts_group_and_count_claims(pool: SqlitePool) {
         .await
         .unwrap());
 
-    counts = seats_stats_counts(&pool).await.unwrap();
+    counts = seats_stats_counts(&pool, user).await.unwrap();
+    let other = insert_active_user(&pool, "other@example.com").await;
+    let theirs = seats_stats_counts(&pool, other).await.unwrap();
+    assert_eq!(
+        theirs[&11864],
+        SeatCounts {
+            seen: 2,
+            claimed: 0
+        }
+    );
     assert_eq!(counts.len(), 2);
     assert_eq!(
         counts[&11864],
