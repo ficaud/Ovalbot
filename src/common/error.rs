@@ -18,6 +18,8 @@ pub enum AppError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("password hash error")]
     Argon2(#[from] argon2::password_hash::Error),
+    #[error("password worker failed")]
+    PasswordWorker(#[from] tokio::task::JoinError),
     #[error("invalid email")]
     InvalidEmail,
     #[error("invalid password")]
@@ -144,6 +146,7 @@ impl IntoResponse for AppError {
             AppError::Sqlx(_)
             | AppError::Migrate(_)
             | AppError::Argon2(_)
+            | AppError::PasswordWorker(_)
             | AppError::Crypto(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",

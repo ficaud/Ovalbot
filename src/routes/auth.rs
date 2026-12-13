@@ -22,6 +22,34 @@ use crate::services::state::AppState;
 
 const SESSION_DAYS: i64 = 30;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn password_jobs_run_off_the_runtime_thread() {
+        let runtime = std::thread::current().id();
+        let worker = password_work(|| std::thread::current().id()).await.unwrap();
+        assert_ne!(runtime, worker);
+    }
+}
+
+/// Bound simultaneous Argon2 allocations, even when the requesting client disconnects.
+async fn password_work<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppError> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let slot = SLOTS
+        .acquire()
+        .await
+        .expect("static semaphore never closes");
+    Ok(tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        work()
+    })
+    .await?)
+}
+
 /// Client key feeding the rate limiter. Priority, behind a trusted reverse
 /// proxy (`PROXY_TRUSTED=true`):
 ///
@@ -126,6 +154,7 @@ pub async fn register(
         return Err(AppError::InvalidPassword);
     }
 
+    let hash = password_work(move || hash_password(&body.password)).await??;
     let active_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE status = 'active'")
             .fetch_one(&state.pool)
@@ -140,7 +169,7 @@ pub async fn register(
          VALUES (?, ?, ?, 'user', ?, ?)",
     )
     .bind(email.as_str())
-    .bind(hash_password(&body.password)?)
+    .bind(hash)
     .bind(status.as_str())
     .bind(&now)
     .bind(&activated_at)
@@ -208,8 +237,11 @@ pub async fn login(
     )
     .bind(email.as_str())
     .fetch_optional(&state.pool)
-    .await?
-    .filter(|user| verify_password(&body.password, &user.password_hash).is_ok());
+    .await?;
+    let user = password_work(move || {
+        user.filter(|user| verify_password(&body.password, &user.password_hash).is_ok())
+    })
+    .await?;
 
     let user = match user {
         Some(user) => user,
