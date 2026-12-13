@@ -268,6 +268,33 @@ async fn check_constraint_rejects_incoherent_rows(pool: SqlitePool) {
 
 // ============================== PENDING REQUESTERS (BOT) ==============================
 
+/// A failed wave must leave both tickets fresh on the next scan.
+#[sqlx::test]
+async fn record_offers_rolls_back_partial_waves(pool: SqlitePool) {
+    let seats = [resale_seat(1, "1"), resale_seat(1, "2")];
+    sqlx::query(
+        "CREATE TRIGGER reject_second BEFORE INSERT ON ticket_offers
+        WHEN NEW.ticket_id = '2' BEGIN SELECT RAISE(ABORT, 'fail'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(record_offers(&pool, 1, "match", "date", &seats)
+        .await
+        .is_err());
+    sqlx::query("DROP TRIGGER reject_second")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        record_offers(&pool, 1, "match", "date", &seats)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
 /// `record_offers` inserts the seat rows and reports exactly this call's
 /// inserts; seats already recorded by a previous call come back empty.
 #[sqlx::test]

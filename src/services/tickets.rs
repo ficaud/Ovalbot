@@ -669,6 +669,10 @@ pub async fn record_offers(
 ) -> Result<Vec<OfferKey>, AppError> {
     let now = crate::common::time::now();
     let mut fresh = Vec::with_capacity(seats.len());
+    if seats.is_empty() {
+        return Ok(fresh);
+    }
+    let mut tx = pool.begin().await?;
     for seat in seats {
         let key = sqlx::query_as::<_, (i64, String)>(
             "INSERT INTO ticket_offers (match_id, title, date, pack_id, ticket_id, first_seen_at) \
@@ -682,7 +686,7 @@ pub async fn record_offers(
         .bind(seat.id.pack_id as i64)
         .bind(&seat.id.ticket_id)
         .bind(&now)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?
         .map(|(pack_id, ticket_id)| OfferKey {
             pack_id: pack_id as u64,
@@ -693,6 +697,7 @@ pub async fn record_offers(
             fresh.push(key);
         }
     }
+    tx.commit().await?;
     if !fresh.is_empty() {
         tracing::debug!(
             match_id,
