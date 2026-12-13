@@ -55,7 +55,7 @@ pub fn spawn(state: AppState) {
         return;
     }
 
-    let quiet = quiet_hours::QuietHours::from_env();
+    let quiet = *quiet_hours::WINDOW;
 
     let club = club_manager::stade_rochelais();
     let poll_secs = scan_interval(env_u64("BOT_SCAN_INTERVAL_SECS", 60));
@@ -77,16 +77,20 @@ pub fn spawn(state: AppState) {
             let quiet_now = quiet.is_quiet_hours();
             match quiet_hours::phase_change(in_quiet, quiet_now) {
                 Some(quiet_hours::QuietChange::Started) => {
-                    tracing::info!("quiet hours started ({}): checkout suspended", quiet);
+                    tracing::info!("quiet hours started ({}): new checkouts blocked", quiet);
                 }
                 Some(quiet_hours::QuietChange::Ended) => {
-                    tracing::info!("quiet hours ended ({}): checkout resumed", quiet);
+                    tracing::info!("quiet hours ended ({}): new checkouts allowed", quiet);
                 }
                 None => {}
             }
             in_quiet = Some(quiet_now);
             discover_home(&state, &club, home_secs, &mut last_refresh).await;
             expire_finished_requests(&state).await;
+            if let Err(e) = tickets::expire_unpaid(&state.pool).await {
+                tracing::warn!("failed to expire unpaid reservations: {e}");
+                continue;
+            }
             poll_links(&state, quiet_now).await;
         }
     });
@@ -397,7 +401,7 @@ async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool) {
                     tracing::info!(
                         event_id,
                         plans = plans.len(),
-                        "checkout paused (quiet hours), purchase plans logged only"
+                        "checkout skipped (quiet hours), purchase plans logged only"
                     );
                 } else {
                     tracing::info!(
