@@ -178,6 +178,7 @@ fn is_retryable(error: &CheckoutError) -> bool {
         error,
         CheckoutError::SeatGone(_)
             | CheckoutError::Aborted
+            | CheckoutError::UnknownVerdict(_)
             | CheckoutError::WaitingQueue
             | CheckoutError::Network(_)
             | CheckoutError::ExpiredForm
@@ -322,7 +323,7 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
             Err(e) if is_retryable(&e) => {
                 // Stop here; what was already added stays reported, and the
                 // request keeps waiting for the next wave.
-                tracing::debug!(user_id, match_id, pack_id, "checkout wave stopped: {e}");
+                tracing::warn!(user_id, match_id, pack_id, "checkout wave stopped: {e}");
                 break;
             }
             Err(e) => {
