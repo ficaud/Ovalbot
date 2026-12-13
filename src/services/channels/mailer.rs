@@ -236,7 +236,11 @@ impl ResendMailer {
         base_url: String,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(3))
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .expect("initialize Resend HTTP client"),
             api_key,
             from,
             templates,
