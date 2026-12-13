@@ -80,9 +80,8 @@ async fn upsert_twice_updates_in_place(pool: SqlitePool) {
 
     let first = upsert(&pool, user, 42, &duo(9000)).await.unwrap();
 
-    // Rewind the timestamps: the second upsert must refresh `updated_at`
-    // while preserving `created_at`.
-    sqlx::query("UPDATE ticket_requests SET updated_at = '2000-01-01T00:00:00Z'")
+    // A changed order goes to the back of the queue.
+    sqlx::query("UPDATE ticket_requests SET created_at='2000-01-01T00:00:00Z', updated_at = '2000-01-01T00:00:00Z'")
         .execute(&pool)
         .await
         .unwrap();
@@ -93,7 +92,8 @@ async fn upsert_twice_updates_in_place(pool: SqlitePool) {
     assert_eq!(rows.len(), 1);
     assert_eq!(second.quantity, Some(3));
     assert_eq!(second.max_price_cents, Some(4500));
-    assert_eq!(first.created_at, rows[0].created_at);
+    assert_ne!(first.request_id, rows[0].request_id);
+    assert_ne!(rows[0].created_at, "2000-01-01T00:00:00Z");
     assert_ne!(rows[0].updated_at, "2000-01-01T00:00:00Z");
 }
 
@@ -624,6 +624,40 @@ async fn mark_purchased_upgrades_an_accepted_request(pool: SqlitePool) {
         mark_purchased(&pool, user, 999).await,
         Ok(StatusOutcome::NotFound)
     ));
+}
+
+/// A replacement releases holds and excludes earlier purchases from its quota.
+#[sqlx::test]
+async fn replacing_or_deleting_pending_orders_drops_only_unpaid_holds(pool: SqlitePool) {
+    let user = insert_active_user(&pool, "change@example.com").await;
+    let initial = upsert(&pool, user, 42, &single(3, 5000)).await.unwrap();
+    record_offers(
+        &pool,
+        42,
+        "SR",
+        "date",
+        &[resale_seat(1, "a"), resale_seat(2, "b")],
+    )
+    .await
+    .unwrap();
+    claim_seat(&pool, 42, 1, "a", user).await.unwrap();
+    let id = &stored(&pool, user).await.unwrap()[0].reservations[0].id;
+    ovalbot::services::tickets::confirm_pack(&pool, user, 42, id)
+        .await
+        .unwrap();
+    claim_seat(&pool, 42, 2, "b", user).await.unwrap();
+    let same = upsert(&pool, user, 42, &single(3, 5000)).await.unwrap();
+    assert_eq!(initial.request_id, same.request_id);
+    assert_eq!(claimed_count(&pool, 42, user).await.unwrap(), 2);
+    let next = upsert(&pool, user, 42, &single(3, 6000)).await.unwrap();
+    assert_ne!(next.request_id, initial.request_id);
+    assert_eq!(claimed_count(&pool, 42, user).await.unwrap(), 0);
+    assert!(!claim_seat(&pool, 42, 1, "a", user).await.unwrap());
+    assert!(claim_seat(&pool, 42, 2, "b", user).await.unwrap());
+    remove(&pool, user, 42).await.unwrap();
+    let recreated = upsert(&pool, user, 42, &single(3, 6000)).await.unwrap();
+    assert_ne!(next.request_id, recreated.request_id);
+    assert!(claim_seat(&pool, 42, 2, "b", user).await.unwrap());
 }
 
 /// A paid first wave survives an expired second wave and an explicit retry.

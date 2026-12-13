@@ -250,6 +250,11 @@
     {/if}
   {/if}
 
+  {#if hasExisting && !locked}
+    <p class="hint">Changing this request starts a new order at the back of the queue.
+      Changing or removing it releases unpaid reservations in OvalBot only.
+      Check your shop cart separately. Previous payments do not count toward a new order.</p>
+  {/if}
   <fieldset class="options" disabled={locked || busy}>
     <legend>Choose one option for this match.</legend>
 
