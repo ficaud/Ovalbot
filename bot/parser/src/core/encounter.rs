@@ -120,26 +120,26 @@ impl Encounter {
         self.seats = Some(seats);
     }
 
-    /// Map of French month name to month number (1-based).
-    /// Try to parse a French date string into a `NaiveDateTime`.
-    ///
-    /// Handles these formats:
-    /// - `"samedi 6 juin 2025 à 21h05"`      → full date with time
-    /// - `"dimanche 17 mai à 21h05"`          → missing year (uses current year)
-    /// - `"week-end du 06/07 mai"`            → day range, uses the first day
-    ///
-    /// Returns `None` when the string cannot be parsed.
+    /// Resolve a standalone card within the current July–June season in Paris.
     fn try_parse_date(&self) -> Option<NaiveDateTime> {
-        parse_french_date(&self.date)
+        let today = Utc::now().with_timezone(&Paris);
+        parse_french_date(&self.date, today.year() - i32::from(today.month() <= 6))
     }
 
-    /// Check if the encounter date has already passed (i.e. the match is over).
-    ///
-    /// Returns `true` if the encounter date has already passed (i.e. the match is over).
+    /// Whether a standalone card in the current season has passed.
     pub fn date_passed(&self) -> bool {
-        self.try_parse_date()
-            .map(|dt| dt < Utc::now().with_timezone(&Paris).naive_local())
-            .unwrap_or(false)
+        let now = Utc::now().with_timezone(&Paris).naive_local();
+        self.date_passed_at(now.year() - i32::from(now.month() <= 6), now)
+    }
+
+    /// Check a persisted card against the configured season, even after it ends.
+    pub fn date_passed_in_season(&self, season_start: i32) -> bool {
+        self.date_passed_at(season_start, Utc::now().with_timezone(&Paris).naive_local())
+    }
+
+    /// Compare Paris wall times; keep links whose dates cannot be resolved.
+    pub fn date_passed_at(&self, season_start: i32, now: NaiveDateTime) -> bool {
+        parse_french_date(&self.date, season_start).is_some_and(|end| end < now)
     }
 
     /// Returns the date as a formatted string suitable for sorting: `"2025-06-15 21:05"`.
@@ -159,14 +159,16 @@ impl Encounter {
 /// - `"week-end du 06/07 mai"`
 /// - `"week-end du 06/07 mai 2025"`
 ///
-/// When the year is missing, the current year is used.
+/// Yearless dates use the July–June season. Without a kickoff time the
+/// listing remains valid through the last advertised day.
 ///
 /// # Arguments
 /// * `s` - A string slice containing the French date string to be parsed
+/// * `season_start` - Calendar year containing the first July of the season
 ///
 /// # Returns
 /// An `Option<NaiveDateTime>` containing the parsed date and time, or `None` if the string cannot be parsed
-fn parse_french_date(s: &str) -> Option<NaiveDateTime> {
+fn parse_french_date(s: &str, season_start: i32) -> Option<NaiveDateTime> {
     let s = s.trim();
     if s.is_empty() {
         return None;
@@ -203,7 +205,7 @@ fn parse_french_date(s: &str) -> Option<NaiveDateTime> {
     for (i, word) in words.iter().enumerate() {
         if let Some(&(_, m)) = months.iter().find(|(name, _)| *name == *word) {
             month = Some(m);
-            // Day is the previous word, or the first part of "DD/DD" for week-end
+            // A weekend remains eligible through its last day.
             if i > 0 {
                 let prev = words[i - 1];
                 if let Some(d) = parse_french_day(prev) {
@@ -235,10 +237,7 @@ fn parse_french_date(s: &str) -> Option<NaiveDateTime> {
 
     let month = month?;
     let day = day?;
-    let year = year.unwrap_or_else(|| {
-        let now = Utc::now().naive_utc();
-        now.year()
-    });
+    let year = year.or_else(|| season_start.checked_add(i32::from(month <= 6)))?;
 
     // Build the date string
     if let Some(time) = time_part {
@@ -248,7 +247,7 @@ fn parse_french_date(s: &str) -> Option<NaiveDateTime> {
         )
         .ok()
     } else {
-        NaiveDate::from_ymd_opt(year, month, day).map(|d| d.and_hms_opt(0, 0, 0).unwrap())
+        NaiveDate::from_ymd_opt(year, month, day)?.and_hms_nano_opt(23, 59, 59, 999_999_999)
     }
 }
 
@@ -262,9 +261,8 @@ fn parse_french_date(s: &str) -> Option<NaiveDateTime> {
 ///
 /// Extract a day number from a word that may be:
 /// - A simple number: `"6"` → `6`
-/// - A day range: `"06/07"` → `6` (first day)
+/// - A day range: `"06/07"` → `7` (last day)
 fn parse_french_day(word: &str) -> Option<u32> {
-    // "week-end du 06/07" → take "06"
     if word.contains('/') {
         let last = word.split('/').nth(1)?;
         return last.parse::<u32>().ok();
@@ -360,6 +358,28 @@ mod tests {
             "Expected time in formatted date, got: {}",
             formatted
         );
+    }
+
+    #[test]
+    fn resale_cutoff_uses_the_season_and_respects_explicit_years() {
+        let december = "2026-12-12T12:00:00".parse().unwrap();
+        let january = "2027-01-15T20:01:00".parse().unwrap();
+        let next = enc("vendredi 15 janvier à 20h00");
+        assert!(!next.date_passed_at(2026, december));
+        assert!(next.date_passed_at(2026, january));
+        assert!(enc("samedi 19 décembre").date_passed_at(2026, january));
+        assert!(enc("15 janvier 2026").date_passed_at(2026, december));
+        assert!(!enc("15 janvier 2028").date_passed_at(2026, january));
+    }
+
+    #[test]
+    fn untimed_cards_remain_live_through_the_last_day() {
+        let evening = "2027-01-03T23:59:59".parse().unwrap();
+        let midnight = "2027-01-04T00:00:00".parse().unwrap();
+        for date in ["week-end du 02/03 janvier", "dimanche 3 janvier"] {
+            assert!(!enc(date).date_passed_at(2026, evening));
+            assert!(enc(date).date_passed_at(2026, midnight));
+        }
     }
 
     #[test]
