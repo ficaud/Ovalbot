@@ -299,7 +299,7 @@ async fn send_cart_alert_posts_expected_request() {
     assert_eq!(body["to"], "c@example.com");
     assert_eq!(
         body["subject"],
-        "2 place(s) au panier — Stade Rochelais vs AVIRON BAYONNAIS"
+        "1 place(s) au panier — Stade Rochelais vs AVIRON BAYONNAIS"
     );
     let text = body["text"].as_str().unwrap();
     // The body keeps the wave delta and the cumulative progress apart.

@@ -208,11 +208,10 @@ export async function deleteRequest(matchId: number): Promise<void> {
 }
 
 /**
- * Confirms that the user paid for an accepted request (`accepted → purchased`).
- * Idempotent on an already-purchased request.
+ * Confirm only the pack displayed, even if another wave arrived meanwhile.
  */
-export async function markRequestPurchased(matchId: number): Promise<void> {
-  const res = await fetch(`/api/requests/${matchId}/purchased`, { method: 'POST' });
+export async function markRequestPurchased(matchId: number, reservation: string): Promise<void> {
+  const res = await fetch(`/api/requests/${matchId}/purchased?reservation=${encodeURIComponent(reservation)}`, { method: 'POST' });
   if (!res.ok) throw await apiError(res, 'Failed to confirm the purchase');
 }
 

@@ -57,7 +57,7 @@ impl CartAlert {
                 "L'ajout automatique au panier a échoué après {} place(s) ({} commandée(s)) \
                  pour Stade Rochelais vs {} ({}).\n\
                  Va payer ce qui est déjà dans ton panier, ou recommence la demande : {}\n\
-                 Billets du match : {}",
+                 Billets du match : {}\nConfirme chaque pack payé dans OvalBot dans les 20 minutes suivant l’ajout.",
                 self.claimed,
                 self.total,
                 self.opponent,
@@ -70,7 +70,7 @@ impl CartAlert {
                 "{} place(s) ajoutée(s) à ton panier pour Stade Rochelais vs {} ({}) — \
                  {} au total.\n\
                  Voir les billets du match : {}\n\
-                 Tu as environ 20 minutes pour payer : {}",
+                 Payer : {}\nConfirme chaque pack payé dans OvalBot dans les 20 minutes suivant l’ajout, sinon le bot pourra chercher de nouvelles places.",
                 self.added,
                 self.opponent,
                 self.date,
@@ -117,7 +117,7 @@ impl CartAlert {
                 escape_html(&self.cart_link)
             ));
         }
-        text.push_str("\n⏳ Tu as environ 20 minutes pour payer.");
+        text.push_str("\n⏳ Paie puis confirme chaque pack dans OvalBot dans les 20 minutes suivant l’ajout, sinon le bot pourra chercher de nouvelles places.");
         text
     }
 }
@@ -151,7 +151,7 @@ mod tests {
              🛒 2 place(s) ajoutée(s) au panier — 3/4 au total.\n\
              🎟️ <a href=\"https://billetterie.staderochelais.com/fr/product/1371/revente_j8\">Voir les billets du match</a>\n\
              🛒 <a href=\"https://billetterie.staderochelais.com/fr/basket\">Accéder au panier</a>\n\n\
-             ⏳ Tu as environ 20 minutes pour payer."
+             ⏳ Paie puis confirme chaque pack dans OvalBot dans les 20 minutes suivant l’ajout, sinon le bot pourra chercher de nouvelles places."
         );
 
         // A failed wave says what is in the cart; an empty cart link drops the
@@ -167,7 +167,7 @@ mod tests {
         );
         assert!(text.contains("Voir les billets du match"));
         assert!(!text.contains("Accéder au panier"));
-        assert!(text.contains("⏳ Tu as environ 20 minutes pour payer."));
+        assert!(text.contains("confirme chaque pack dans OvalBot"));
     }
 
     // The plain-text body (email text part) spells out the progress too.

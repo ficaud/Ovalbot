@@ -144,6 +144,7 @@ pub async fn plan_checkouts_with_fresh(
     seats: &[Seat],
     fresh: &[OfferKey],
 ) -> Result<Vec<PlanCheckout>, AppError> {
+    crate::services::tickets::expire_unpaid(pool).await?;
     // Get all the requests from all the users ordering the oldest to the newest.
     let candidates = candidate_requests(pool, match_id).await?;
     if candidates.is_empty() {
@@ -721,18 +722,40 @@ pub async fn claim_seat(
     ticket_id: &str,
     user_id: i64,
 ) -> Result<bool, AppError> {
-    let won = sqlx::query_scalar::<_, i64>(
-        "UPDATE ticket_offers SET claimed_by = ? \
-         WHERE match_id = ? AND pack_id = ? AND ticket_id = ? AND claimed_by IS NULL \
-         RETURNING claimed_by",
-    )
-    .bind(user_id)
-    .bind(match_id)
-    .bind(pack_id as i64)
-    .bind(ticket_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(won.is_some())
+    claim_pack(pool, match_id, pack_id, &[ticket_id.to_owned()], user_id).await
+}
+
+/// Give every seat of one successful add the same confirmation ID and deadline.
+pub(super) async fn claim_pack(
+    pool: &SqlitePool,
+    match_id: i64,
+    pack_id: u64,
+    tickets: &[String],
+    user_id: i64,
+) -> Result<bool, AppError> {
+    let id = hex::encode(rand::random::<[u8; 16]>());
+    let expires = time::OffsetDateTime::now_utc().unix_timestamp() + 20 * 60;
+    let mut tx = pool.begin().await?;
+    for ticket in tickets {
+        let changed = sqlx::query(
+            "UPDATE ticket_offers SET claimed_by = ?, reservation_id = ?, expires_at = ? \
+             WHERE match_id = ? AND pack_id = ? AND ticket_id = ? AND claimed_by IS NULL",
+        )
+        .bind(user_id)
+        .bind(&id)
+        .bind(expires)
+        .bind(match_id)
+        .bind(pack_id as i64)
+        .bind(ticket)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+    }
+    tx.commit().await?;
+    Ok(!tickets.is_empty())
 }
 
 // ============================== SQL ==============================
