@@ -46,6 +46,7 @@ fn seats_alert() -> SeatAlert {
 
 fn state(pool: SqlitePool, mailer: Arc<dyn Mailer>, telegram: Arc<dyn Telegram>) -> AppState {
     AppState {
+        orders: Default::default(),
         pool,
         mailer,
         telegram,
