@@ -136,6 +136,20 @@ fn captured_headers(captured: &Arc<Mutex<Option<Captured>>>) -> HeaderMap {
     captured.lock().unwrap().as_ref().unwrap().headers.clone()
 }
 
+/// A connected server that never responds cannot hold up the bot indefinitely.
+#[tokio::test]
+async fn resend_timeout_bounds_stalled_requests() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = mailer(&format!("http://{}", listener.local_addr().unwrap()));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.send_welcome("a@example.com"),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(MailError::Http(e)) if e.is_timeout()));
+}
+
 /// Sends the welcome email to Resend with the expected auth header and payload.
 #[tokio::test]
 async fn send_welcome_posts_expected_request() {
