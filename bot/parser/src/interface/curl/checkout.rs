@@ -71,6 +71,8 @@ const OUT_OF_STOCK_MARKER: &str = "product-not-on-sale-info";
 /// attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutError {
+    /// Local policy aborted this attempt before the add-to-cart POST.
+    Aborted,
     /// A transport-level failure (timeout, connection reset, HTTP ≥ 400).
     Network(String),
     /// The login flow did not reach an authenticated session.
@@ -95,6 +97,7 @@ pub enum CheckoutError {
 impl std::fmt::Display for CheckoutError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CheckoutError::Aborted => f.write_str("checkout aborted"),
             CheckoutError::Network(e) => f.write_str(&format!("network error: {e}")),
             CheckoutError::Login(e) => f.write_str(&format!("shop login failed: {e}")),
             CheckoutError::MissingContext => {
@@ -770,6 +773,18 @@ impl ShopSession {
         tickets: &[String],
         price_range: (String, String),
     ) -> Result<(), CheckoutError> {
+        self.add_pack_if(resale_url, pack_id, tickets, price_range, || true)
+    }
+
+    /// As `add_pack`, but recheck local permission after the page refresh.
+    pub fn add_pack_if(
+        &self,
+        resale_url: &str,
+        pack_id: u64,
+        tickets: &[String],
+        price_range: (String, String),
+        allowed: impl FnOnce() -> bool,
+    ) -> Result<(), CheckoutError> {
         let dump = AttemptDump::from_env(pack_id, tickets, &price_range);
 
         // Step 1: refresh the page within the session (tokens are per render).
@@ -824,6 +839,10 @@ impl ShopSession {
         let url = build_add_to_cart_url(&self.base, &context.ajax_url);
         let body = build_add_to_cart_body(&context, pack_id, tickets);
         let referer = absolute_url(&self.base, context.ajax_url.split('?').next().unwrap_or(""));
+        if !allowed() {
+            dump.finish("aborted", Some(&html), None);
+            return Err(CheckoutError::Aborted);
+        }
         let response = match post_form(
             &url,
             &body,
@@ -1597,6 +1616,27 @@ mod tests {
         assert!(post.contains("selected_tickets_34720=50656"));
         assert!(post.contains("price_slider=49.00%2C49"));
         assert_eq!(log.len(), 6);
+    }
+
+    #[test]
+    fn abort_during_refresh_prevents_the_post() {
+        let (base, requests) = serve_mock(vec![
+            page(LOGIN_PAGE, 200),
+            page(STEP2_PAGE, 200),
+            page("<html>connecté</html>", 200),
+            page(BASKET_AUTHENTICATED, 200),
+            page(&*FIXTURE_RESALE, 200),
+        ]);
+        let session = ShopSession::login(&base, "a@b.c", "x").unwrap();
+        let result = session.add_pack_if(
+            &format!("{base}/product"),
+            33850,
+            &["49432".into()],
+            ("44".into(), "44".into()),
+            || false,
+        );
+        assert!(matches!(result, Err(CheckoutError::Aborted)));
+        assert_eq!(requests.lock().unwrap().len(), 5);
     }
 
     // A response without any success marker means the pack was gone: SeatGone,

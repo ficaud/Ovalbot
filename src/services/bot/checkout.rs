@@ -104,6 +104,9 @@ impl CartShop for RealCartShop {
         let email = email.to_string();
         let password = password.to_string();
         let session = tokio::task::spawn_blocking(move || {
+            if super::quiet_hours::WINDOW.is_quiet_hours() {
+                return Err(CheckoutError::Aborted);
+            }
             ShopSession::login(SHOP_BASE, &email, &password).map(jar_session)
         })
         .await
@@ -133,9 +136,15 @@ impl CartSession for RealSession {
         let session = std::sync::Arc::clone(&self.0);
         let url = resale_url.to_string();
         let tickets = tickets.to_vec();
-        tokio::task::spawn_blocking(move || session.add_pack(&url, pack_id, &tickets, price_range))
-            .await
-            .map_err(|e| CheckoutError::Network(format!("add-to-cart task failed: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            let allowed = || !super::quiet_hours::WINDOW.is_quiet_hours();
+            if !allowed() {
+                return Err(CheckoutError::Aborted);
+            }
+            session.add_pack_if(&url, pack_id, &tickets, price_range, allowed)
+        })
+        .await
+        .map_err(|e| CheckoutError::Network(format!("add-to-cart task failed: {e}")))?
     }
 }
 
@@ -168,6 +177,7 @@ fn is_retryable(error: &CheckoutError) -> bool {
     matches!(
         error,
         CheckoutError::SeatGone(_)
+            | CheckoutError::Aborted
             | CheckoutError::WaitingQueue
             | CheckoutError::Network(_)
             | CheckoutError::ExpiredForm
@@ -248,9 +258,7 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
     {
         Ok(session) => session,
         Err(e) if is_retryable(&e) => {
-            // Shop unavailable (queue, transport): the seats are not the
-            // problem, the next wave tries again. Nothing is sent.
-            tracing::debug!(user_id, match_id, "checkout login postponed: {e}");
+            tracing::debug!(user_id, match_id, "checkout login stopped: {e}");
             return;
         }
         Err(e) => {
@@ -312,10 +320,9 @@ async fn execute_plan(state: &AppState, target: &CheckoutTarget, plan: &PlanChec
                 );
             }
             Err(e) if is_retryable(&e) => {
-                // Network / expired form: the shop is momentarily unusable.
                 // Stop here; what was already added stays reported, and the
                 // request keeps waiting for the next wave.
-                tracing::debug!(user_id, match_id, "checkout wave postponed: {e}");
+                tracing::debug!(user_id, match_id, pack_id, "checkout wave stopped: {e}");
                 break;
             }
             Err(e) => {

@@ -4,6 +4,11 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-13 — Quiet hours : tentative abandonnée
+
+- `CheckoutError::Aborted` et le diagnostic `aborted` désignent une tentative
+  interrompue. Le log `skipped` distingue un achat qui n’a jamais démarré.
+
 ### 2026-12-12 — OB-01 : dates de revente à cheval sur deux années
 
 - `SEASON_START` pilote l’URL LNR et les dates de revente sans année
