@@ -30,6 +30,7 @@ pub async fn new_ticket_request(
     if !matching::is_bot_covered_match(&state.calendar.snapshot(), match_id) {
         return Err(AppError::UnsupportedTicketRequest);
     }
+    let _guard = state.orders.acquire(auth.0.user.id, match_id)?;
     tickets::upsert(&state.pool, auth.0.user.id, match_id, &input).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -40,6 +41,7 @@ pub async fn delete_ticket_request(
     auth: ActiveUser,
     Path(match_id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
+    let _guard = state.orders.acquire(auth.0.user.id, match_id)?;
     match tickets::remove(&state.pool, auth.0.user.id, match_id).await? {
         RemoveOutcome::Removed | RemoveOutcome::NotFound => Ok(StatusCode::NO_CONTENT),
         RemoveOutcome::Locked => Err(AppError::TicketRequestLocked),
@@ -67,6 +69,7 @@ pub async fn mark_request_purchased(
     Path(match_id): Path<i64>,
     axum::extract::Query(payment): axum::extract::Query<Payment>,
 ) -> Result<StatusCode, AppError> {
+    let _guard = state.orders.acquire(auth.0.user.id, match_id)?;
     let result = match payment.reservation {
         Some(id) => tickets::confirm_pack(&state.pool, auth.0.user.id, match_id, &id).await?,
         None => tickets::mark_purchased(&state.pool, auth.0.user.id, match_id).await?,
@@ -93,6 +96,7 @@ pub async fn reset_request(
     auth: ActiveUser,
     Path(match_id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
+    let _guard = state.orders.acquire(auth.0.user.id, match_id)?;
     match tickets::reset(&state.pool, auth.0.user.id, match_id).await? {
         StatusOutcome::Moved | StatusOutcome::Already => Ok(StatusCode::NO_CONTENT),
         StatusOutcome::Refused => Err(AppError::TicketRequestLocked),

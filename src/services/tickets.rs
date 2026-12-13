@@ -477,22 +477,31 @@ pub async fn confirm_pack(
 ///
 /// # Errors
 /// `AppError::Sqlx` on query failure.
-async fn transition(
+pub(crate) async fn transition(
     pool: &SqlitePool,
     user_id: i64,
     match_id: i64,
     to: TicketStatus,
+    generation: Option<&str>,
 ) -> Result<bool, AppError> {
     let now = crate::common::time::now();
     let moved = sqlx::query_scalar::<_, i64>(
         "UPDATE ticket_requests SET status = ?, updated_at = ? \
          WHERE user_id = ? AND match_id = ? AND status = 'pending' \
+         AND (? IS NULL OR request_id = ?) \
+         AND (? IS NULL OR ? != 'accepted' OR (SELECT COUNT(*) FROM current_ticket_claims o \
+             WHERE o.match_id=ticket_requests.match_id AND o.claimed_by=ticket_requests.user_id \
+             AND (o.expires_at IS NULL OR o.expires_at > unixepoch())) >= COALESCE(quantity,places,2)) \
          RETURNING match_id",
     )
     .bind(to)
     .bind(&now)
     .bind(user_id)
     .bind(match_id)
+    .bind(generation)
+    .bind(generation)
+    .bind(generation)
+    .bind(to)
     .fetch_optional(pool)
     .await?;
     Ok(moved.is_some())
@@ -504,7 +513,7 @@ async fn transition(
 /// # Errors
 /// `AppError::Sqlx` on query failure.
 pub async fn accept(pool: &SqlitePool, user_id: i64, match_id: i64) -> Result<bool, AppError> {
-    transition(pool, user_id, match_id, TicketStatus::Accepted).await
+    transition(pool, user_id, match_id, TicketStatus::Accepted, None).await
 }
 
 /// Marks a request `failed`: the bot hit a terminal checkout error (no retry
@@ -513,7 +522,7 @@ pub async fn accept(pool: &SqlitePool, user_id: i64, match_id: i64) -> Result<bo
 /// # Errors
 /// `AppError::Sqlx` on query failure.
 pub async fn fail(pool: &SqlitePool, user_id: i64, match_id: i64) -> Result<bool, AppError> {
-    transition(pool, user_id, match_id, TicketStatus::Failed).await
+    transition(pool, user_id, match_id, TicketStatus::Failed, None).await
 }
 
 /// Confirms a purchase: moves an `accepted` request to `purchased`.

@@ -1,7 +1,9 @@
 //! Shared dependency container handed to every Axum handler and background
 //! service — the single place wiring implementations to traits.
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use sqlx::SqlitePool;
 
@@ -20,6 +22,8 @@ use crate::services::rate_limit::RateLimiter;
 /// client.
 #[derive(Clone)]
 pub struct AppState {
+    /// Short-lived exclusion between a shop add and edits of the same order.
+    pub orders: Arc<OrderLocks>,
     /// Shared SQLite connection pool (also used by background services).
     pub pool: SqlitePool,
     /// Welcome-email and match-alert transport.
@@ -56,4 +60,43 @@ pub struct AppState {
     /// edge) or the first `X-Forwarded-For` entry (classic reverse proxy);
     /// otherwise the socket peer IP is used.
     pub proxy_trusted: bool,
+}
+
+/// One lock per user/match, shared by HTTP and the single bot process.
+#[derive(Default)]
+pub struct OrderLocks {
+    active: Mutex<HashSet<(i64, i64)>>,
+}
+
+/// Releases the logical order lock on return or task cancellation.
+pub struct OrderGuard<'a>(&'a OrderLocks, (i64, i64));
+
+impl OrderLocks {
+    /// Refuse concurrent mutations rather than queueing them behind network I/O.
+    pub fn acquire(
+        &self,
+        user: i64,
+        game: i64,
+    ) -> Result<OrderGuard<'_>, crate::common::error::AppError> {
+        let key = (user, game);
+        if !self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key)
+        {
+            return Err(crate::common::error::AppError::TicketRequestLocked);
+        }
+        Ok(OrderGuard(self, key))
+    }
+}
+
+impl Drop for OrderGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
 }
