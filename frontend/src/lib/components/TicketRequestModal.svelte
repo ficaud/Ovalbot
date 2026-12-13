@@ -295,7 +295,7 @@
         </label>
         <p class="hint">
           One pair, bought as a single resale listing. The bot only takes a pair seated next to each
-          other (same row, same side of the aisle) within your per-seat budget.
+          other (same block and row, numbers two apart) within your per-seat budget.
         </p>
         {#if kind === 'duo' && error}
           <p class="hint hint--warn">{error}</p>

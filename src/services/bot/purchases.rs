@@ -14,8 +14,8 @@
 //!   `quantity` spread over as many waves as needed;
 //! - `duo`: exactly one atomic 2-ticket pack, both tickets from the current
 //!   wave (freshness is a hard criterion), seated next to each other (same
-//!   block, same row, same seat-number parity — the site numbers a side of an
-//!   aisle either odd or even: `1 & 3`, `2 & 4`), priced **per seat**. The
+//!   block and row, seat numbers exactly two apart: `1 & 3`, `2 & 4`),
+//!   priced **per seat**. The
 //!   request is a single pair (`2` seats): once claimed it is complete, a
 //!   second pair is never taken;
 //! - `group`: same fill logic, restricted to packs sold at the **Pelouse
@@ -510,7 +510,7 @@ fn plan_group(
 
 /// Serves a `duo` request: exactly one resale pack of two tickets, both from
 /// the **current wave** (`fresh`), within the **per-seat** budget, seated next
-/// to each other (same block, same row, same seat-number parity).
+/// to each other (same block and row, seat numbers two apart).
 ///
 /// A resale pack is atomic, so the pair is bought whole and only once: the
 /// request is complete after those two seats. Packs of another size, pairs
@@ -649,17 +649,17 @@ fn plan_duo(
 }
 
 /// Whether two seats of the same pack are adjacent places: same block, same
-/// row, known seat numbers (`> 0`) and the same parity. The site numbers the
-/// two sides of an aisle separately, so neighbours share the parity
-/// (`1 & 3`, `2 & 4`); the rule deliberately does not impose a fixed gap.
+/// row and two known seat numbers exactly two apart, in either order.
 fn is_duo_pair(left: &Seat, right: &Seat) -> bool {
     let left_seat = &left.seat_info.composition;
     let right_seat = &right.seat_info.composition;
     left_seat.seat_number > 0
         && right_seat.seat_number > 0
+        && !left_seat.bloc.trim().is_empty()
+        && !left_seat.row.trim().is_empty()
         && left_seat.bloc == right_seat.bloc
         && left_seat.row == right_seat.row
-        && left_seat.seat_number % 2 == right_seat.seat_number % 2
+        && left_seat.seat_number.abs_diff(right_seat.seat_number) == 2
 }
 
 /// The user's remaining quota for this pass (never negative: claims cannot
@@ -1248,6 +1248,22 @@ mod tests {
     }
 
     // Mixed parities (19/20) are not neighbours on the site's numbering.
+    #[test]
+    fn duo_needs_known_positions_exactly_two_apart() {
+        let pair = |bloc, row, n| {
+            is_duo_pair(
+                &seat_at(1, "a", "49", bloc, row, 12),
+                &seat_at(1, "b", "49", bloc, row, n),
+            )
+        };
+        assert!(pair("A", "B", 10));
+        assert!(pair("A", "B", 14));
+        assert!(!pair("A", "B", 12));
+        assert!(!pair("A", "B", 16));
+        assert!(!pair(" ", "B", 14));
+        assert!(!pair("A", "", 14));
+    }
+
     #[test]
     fn plan_duo_rejects_pairs_with_mixed_parity() {
         let a = seat_at(912, "a", "49.00", "SUD", "I", 19);
