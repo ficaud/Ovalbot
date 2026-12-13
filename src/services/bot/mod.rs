@@ -58,7 +58,7 @@ pub fn spawn(state: AppState) {
     let quiet = quiet_hours::QuietHours::from_env();
 
     let club = club_manager::stade_rochelais();
-    let poll_secs = env_u64("BOT_SCAN_INTERVAL_SECS", 60);
+    let poll_secs = scan_interval(env_u64("BOT_SCAN_INTERVAL_SECS", 60));
     let home_secs = env_u64("BOT_HOME_REFRESH_SECS", 60);
 
     tracing::info!(
@@ -138,6 +138,15 @@ fn env_u64(name: &str, default: u64) -> u64 {
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(default)
+}
+
+/// Tokio intervals require a positive period, unlike the discovery throttle.
+fn scan_interval(seconds: u64) -> u64 {
+    if seconds == 0 {
+        tracing::warn!("BOT_SCAN_INTERVAL_SECS cannot be zero; using 60 seconds");
+        return 60;
+    }
+    seconds
 }
 
 // ============================== DISCOVERY PASS ==============================
@@ -468,6 +477,12 @@ async fn mark_and_continue(state: &AppState, target: &ScanTarget, status: ScanSt
 #[cfg(test)]
 mod env_helpers_tests {
     use super::*;
+
+    #[test]
+    fn zero_scan_interval_falls_back_to_one_minute() {
+        assert_eq!(scan_interval(0), 60);
+        assert_eq!(scan_interval(1), 1);
+    }
 
     #[test]
     fn env_flag_parses_variants() {
