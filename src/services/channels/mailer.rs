@@ -82,7 +82,7 @@ const DEFAULT_SEATS_ALERT_HTML: &str = "<p>Nouvelles places de rugby en revente 
 
 const DEFAULT_CART_ALERT_HTML: &str = "<p><strong>{{added}}</strong> place(s) ajoutée(s) à ton \
 panier pour Stade Rochelais vs <strong>{{opponent}}</strong> ({{date}}) — {{progress}} au total.</p>\
-<p>Tu as environ 20 minutes pour payer.</p>\
+<p>Paie puis confirme chaque pack dans OvalBot dans les 20 minutes suivant l’ajout, sinon le bot pourra chercher de nouvelles places.</p>\
 <p><a href=\"{{link}}\">Voir les billets du match</a></p>\
 <p><a href=\"{{cart_link}}\">Accéder à mon panier</a></p>";
 
@@ -365,7 +365,7 @@ impl Mailer for ResendMailer {
         } else {
             format!(
                 "{} place(s) au panier — Stade Rochelais vs {}",
-                alert.claimed, alert.opponent
+                alert.added, alert.opponent
             )
         };
         let link = if !alert.match_link.is_empty() {

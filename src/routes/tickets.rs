@@ -46,7 +46,13 @@ pub async fn delete_ticket_request(
     }
 }
 
-/// Confirm that the user paid for an `accepted` request (`204`).
+/// Optional pack id for partial confirmations; older clients confirm the complete cart.
+#[derive(serde::Deserialize)]
+pub struct Payment {
+    reservation: Option<String>,
+}
+
+/// Confirm one live pack or a complete accepted cart (`204`).
 ///
 /// Idempotent on an already `purchased` request. Any other status is refused
 /// with `409`; an unknown request answers `404`.
@@ -59,8 +65,13 @@ pub async fn mark_request_purchased(
     State(state): State<AppState>,
     auth: ActiveUser,
     Path(match_id): Path<i64>,
+    axum::extract::Query(payment): axum::extract::Query<Payment>,
 ) -> Result<StatusCode, AppError> {
-    match tickets::mark_purchased(&state.pool, auth.0.user.id, match_id).await? {
+    let result = match payment.reservation {
+        Some(id) => tickets::confirm_pack(&state.pool, auth.0.user.id, match_id, &id).await?,
+        None => tickets::mark_purchased(&state.pool, auth.0.user.id, match_id).await?,
+    };
+    match result {
         StatusOutcome::Moved | StatusOutcome::Already => Ok(StatusCode::NO_CONTENT),
         StatusOutcome::Refused => Err(AppError::TicketRequestLocked),
         StatusOutcome::NotFound => Err(AppError::NotFound),

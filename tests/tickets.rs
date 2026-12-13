@@ -626,6 +626,59 @@ async fn mark_purchased_upgrades_an_accepted_request(pool: SqlitePool) {
     ));
 }
 
+/// A paid first wave survives an expired second wave and an explicit retry.
+#[sqlx::test]
+async fn partial_payment_survives_expiry(pool: SqlitePool) {
+    use ovalbot::services::tickets::{confirm_pack, expire_unpaid};
+    let user = insert_active_user(&pool, "partial@example.com").await;
+    upsert(&pool, user, 42, &single(2, 5000)).await.unwrap();
+    record_offers(
+        &pool,
+        42,
+        "SR",
+        "date",
+        &[resale_seat(1, "a"), resale_seat(2, "b")],
+    )
+    .await
+    .unwrap();
+    claim_seat(&pool, 42, 1, "a", user).await.unwrap();
+    let first = &stored(&pool, user).await.unwrap()[0].reservations[0];
+    assert!(matches!(
+        confirm_pack(&pool, user, 42, &first.id).await.unwrap(),
+        StatusOutcome::Moved
+    ));
+    assert!(matches!(
+        confirm_pack(&pool, user, 42, &first.id).await.unwrap(),
+        StatusOutcome::Already
+    ));
+    claim_seat(&pool, 42, 2, "b", user).await.unwrap();
+    accept(&pool, user, 42).await.unwrap();
+    let second = &stored(&pool, user).await.unwrap()[0].reservations[0];
+    sqlx::query("UPDATE ticket_offers SET expires_at=unixepoch() WHERE purchased_at IS NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(expire_unpaid(&pool).await.unwrap(), 1);
+    assert_eq!(expire_unpaid(&pool).await.unwrap(), 0);
+    let row = &stored(&pool, user).await.unwrap()[0];
+    assert_eq!(row.status, TicketStatus::Pending);
+    assert_eq!(row.paid, 1);
+    assert!(row.reservations.is_empty());
+    claim_seat(&pool, 42, 2, "b", user).await.unwrap();
+    assert!(matches!(
+        confirm_pack(&pool, user, 42, &second.id).await.unwrap(),
+        StatusOutcome::Refused
+    ));
+    let replacement = &stored(&pool, user).await.unwrap()[0].reservations[0];
+    confirm_pack(&pool, user, 42, &replacement.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored(&pool, user).await.unwrap()[0].status,
+        TicketStatus::Purchased
+    );
+}
+
 /// `reset` reopens an accepted request and releases the seats it had claimed.
 #[sqlx::test]
 async fn reset_releases_claims_and_returns_to_pending(pool: SqlitePool) {

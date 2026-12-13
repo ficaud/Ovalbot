@@ -5,7 +5,7 @@
     MatchView,
     TeamView,
     TicketRequestDraft,
-    TicketRequestStatus
+    TicketRequestView
   } from '#lib/types';
   import {
     deleteRequest,
@@ -33,7 +33,7 @@
   let subscribed: number[] = $state([]);
   let pending: number[] = $state([]);
   let requests = $state<Record<number, TicketRequestDraft>>({});
-  let statuses = $state<Record<number, TicketRequestStatus>>({});
+  let storedRequests = $state<Record<number, TicketRequestView>>({});
 
   let settingsModal: ReturnType<typeof NotificationSettingsModal> | undefined;
   let shopModal: ReturnType<typeof ShopCredentialsModal> | undefined;
@@ -56,14 +56,14 @@
     return (
       isBotSupported(match) ||
       requests[match.id] !== undefined ||
-      statuses[match.id] !== undefined
+      storedRequests[match.id] !== undefined
     );
   }
 
   async function saveRequest(draft: TicketRequestDraft) {
     await putRequest(draft);
     requests = { ...requests, [draft.matchId]: draft };
-    statuses = { ...statuses, [draft.matchId]: 'pending' };
+    delete storedRequests[draft.matchId];
   }
 
   async function removeRequest(matchId: number) {
@@ -71,19 +71,20 @@
     const next = { ...requests };
     delete next[matchId];
     requests = next;
-    const nextStatuses = { ...statuses };
-    delete nextStatuses[matchId];
-    statuses = nextStatuses;
+    delete storedRequests[matchId];
   }
 
-  async function confirmPurchase(matchId: number) {
-    await markRequestPurchased(matchId);
-    statuses = { ...statuses, [matchId]: 'purchased' };
+  async function confirmPurchase(matchId: number, reservation: string) {
+    await markRequestPurchased(matchId, reservation);
+    const updated = (await listRequests()).find((r) => r.match_id === matchId);
+    if (!updated) throw new Error('Request no longer available.');
+    storedRequests[matchId] = updated;
+    return updated;
   }
 
   async function retryRequest(matchId: number) {
     await resetRequest(matchId);
-    statuses = { ...statuses, [matchId]: 'pending' };
+    delete storedRequests[matchId];
   }
 
   async function refreshMatches() {
@@ -99,7 +100,7 @@
   // the modal's resale statistics (seats seen / claimed) are not stale if the
   // bot claimed seats while the page was open.
   async function openRequest(match: MatchView) {
-    requestModal?.open(match, requests[match.id] ?? null, statuses[match.id]);
+    requestModal?.open(match, requests[match.id] ?? null, storedRequests[match.id]);
     try {
       matches = await getTeamMatches(selected);
       const updated = matches.find((m) => m.id === match.id);
@@ -137,7 +138,7 @@
     requests = Object.fromEntries(
       stored.map((view) => [view.match_id, toTicketRequestDraft(view)])
     );
-    statuses = Object.fromEntries(stored.map((view) => [view.match_id, view.status]));
+    storedRequests = Object.fromEntries(stored.map((view) => [view.match_id, view]));
     await refreshMatches();
   });
 </script>
