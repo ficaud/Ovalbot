@@ -230,7 +230,7 @@ async fn delete_one_removes_only_the_target_row(pool: SqlitePool) {
     );
     let live = linked(
         "AVIRON BAYONNAIS",
-        "dimanche 8 novembre 2099 à 21h05",
+        "week-end du 02/03 janvier",
         "https://x/1171",
     );
     upsert_discovered(&pool, &[past, live], &[Some(11840), Some(11877)])
@@ -241,7 +241,7 @@ async fn delete_one_removes_only_the_target_row(pool: SqlitePool) {
     let targets = links_to_scan(&pool).await.unwrap();
     for target in targets {
         let encounter = target.to_encounter();
-        if encounter.date_passed() {
+        if encounter.date_passed_at(2026, "2026-12-12T12:00:00".parse().unwrap()) {
             assert!(delete_one(&pool, &target.title, &target.date)
                 .await
                 .unwrap());

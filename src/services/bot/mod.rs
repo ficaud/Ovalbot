@@ -260,7 +260,7 @@ async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool) {
 
     // A link whose match is over is removed, not polled: the product page
     // could be recycled by a later wave.
-    if encounter.date_passed() {
+    if encounter.date_passed_in_season(crate::services::calendar::SEASON_START) {
         match resale::delete_one(&state.pool, &target.title, &target.date).await {
             Ok(removed) if removed => tracing::info!(
                 title = %target.title,

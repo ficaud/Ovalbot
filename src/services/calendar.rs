@@ -10,8 +10,8 @@ use calendar::parse::{EventParser, LnrParser};
 use calendar::{diff, for_team, upcoming, Change, Event, MatchStatus, TeamType};
 use serde::Serialize;
 
-/// LNR season scraped by the parser (fixes the pages fetched on the calendar site).
-const SEASON: &str = "2026-2027";
+/// First year of the season shared by LNR URLs and yearless resale dates.
+pub(crate) const SEASON_START: i32 = 2026;
 
 /// One team as served by `GET /api/teams`.
 #[derive(Debug, Serialize)]
@@ -91,7 +91,7 @@ impl CalendarService {
     pub async fn sync(&self) -> Result<Vec<Change>, Box<dyn std::error::Error + Send + Sync>> {
         // Event retrival and parsing is blocking so we spawn it on a separate thread.
         let events = tokio::task::spawn_blocking(|| {
-            let parser = LnrParser::new(SEASON);
+            let parser = LnrParser::new(format!("{SEASON_START}-{}", SEASON_START + 1));
             parser.parse_all()
         })
         .await??;
