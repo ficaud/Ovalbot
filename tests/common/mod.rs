@@ -21,6 +21,7 @@ use sqlx::SqlitePool;
 use std::collections::VecDeque;
 
 pub struct RecordingMailer {
+    pub cart_gate: Option<tokio::sync::Semaphore>,
     pub welcome: Mutex<Vec<String>>,
     pub alerts: Mutex<Vec<(String, MatchAlert)>>,
     pub seats_alerts: Mutex<Vec<(String, SeatAlert)>>,
@@ -31,6 +32,7 @@ pub struct RecordingMailer {
 impl RecordingMailer {
     pub fn new() -> Self {
         Self {
+            cart_gate: None,
             welcome: Mutex::new(Vec::new()),
             alerts: Mutex::new(Vec::new()),
             seats_alerts: Mutex::new(Vec::new()),
@@ -64,6 +66,9 @@ impl Mailer for RecordingMailer {
     }
 
     async fn send_cart_alert(&self, email: &str, alert: &CartAlert) -> Result<(), MailError> {
+        if let Some(gate) = &self.cart_gate {
+            gate.acquire().await.unwrap().forget();
+        }
         self.cart_alerts
             .lock()
             .unwrap()
