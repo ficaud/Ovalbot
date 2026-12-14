@@ -28,7 +28,7 @@ pub struct TeamView {
 pub struct MatchViewStats {
     /// Distinct seats the bot has ever seen on this match's resale.
     pub seats_seen: u32,
-    /// Seats of that listing already taken in a user's cart (`claimed_by`).
+    /// Live or paid seats belonging to the authenticated user.
     pub seats_claimed: u32,
 }
 
