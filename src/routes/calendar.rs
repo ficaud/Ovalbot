@@ -28,7 +28,7 @@ pub async fn list_teams(State(state): State<AppState>, _auth: ActiveUser) -> Jso
 /// when the statistics query fails.
 pub async fn team_matches(
     State(state): State<AppState>,
-    _auth: ActiveUser,
+    auth: ActiveUser,
     Path(team_id): Path<String>,
 ) -> Result<Json<Vec<MatchView>>, AppError> {
     let team = TeamType::from_id(&team_id).ok_or(AppError::NotFound)?;
@@ -36,7 +36,7 @@ pub async fn team_matches(
 
     // Zip the calendar with the durable seat counts: the scan only records
     // offers for encounters resolved to an LNR match id, so the keys align.
-    let counts = tickets::seats_stats_counts(&state.pool).await?;
+    let counts = tickets::seats_stats_counts(&state.pool, auth.0.user.id).await?;
     for view in &mut matches {
         if let Some(counts) = counts.get(&(view.id as i64)) {
             view.stats = Some(MatchViewStats {
