@@ -4,10 +4,16 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
-### 2026-12-13 — Quiet hours : tentative abandonnée
+### 2026-12-12 — Intégration des 18 correctifs sur dev/jfi
 
-- `CheckoutError::Aborted` et le diagnostic `aborted` désignent une tentative
-  interrompue. Le log `skipped` distingue un achat qui n’a jamais démarré.
+- Migrations 0018/0019 : confirmation par pack, échéance de 20 minutes,
+  identité de demande renouvelée sur modification effective. Verrou local
+  par utilisateur et match pendant l’ajout ; un seul processus de bot.
+- OB-10 : deux files mémoire de 64 événements, sans persistance. Test de
+  deux commandes avec transport bloqué et vérification des deux envois.
+- Chrome avec API simulée : erreur et reprise, expiration de session,
+  réponses désordonnées et passage à accepted/failed à la réouverture.
+  Scénarios reproductibles dans `frontend/tests/home.md`.
 
 ### 2026-12-12 — OB-01 : dates de revente à cheval sur deux années
 
