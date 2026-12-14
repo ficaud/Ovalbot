@@ -112,10 +112,11 @@
     }
   }
 
-  // Opens the ticket request modal, then silently refetches the match list so
-  // the modal's resale statistics (seats seen / claimed) are not stale if the
-  // bot claimed seats while the page was open.
+  // Resolve the authoritative status before exposing any editable fields.
   async function openRequest(match: MatchView) {
+    if (requestsLoading) return;
+    const selection = matchLoad;
+    if (!(await loadRequests()) || selection !== matchLoad) return;
     requestModal?.open(match, requests[match.id] ?? null, storedRequests[match.id]);
     await refreshMatches(match.id);
   }
