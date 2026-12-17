@@ -5,13 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.1] - 2026-12-17
+
+### Added
+
+- devbox: add `--pull-base` flag to `devbox-up.sh` to refresh the configured `DEVBOX_BASE_IMAGE` before launching the devcontainers CLI; forward an optional DeepSeek key via `devcontainer` `runArgs`; ignore `.ai.env` (c5ff0d3)
+- devcontainer: default the base image to Ubuntu 24.04 with the OvalBot toolchain; add an opt-in Busyport overlay for extra terminal/editor tooling without adding CI dependencies (e323cb8)
 
 ### Changed
-- `.devcontainer/` : the base image stays selectable with `DEVBOX_BASE_IMAGE` —
-  plain **Ubuntu 24.04** by default or the **Busyport SDK image**
-  (`ghcr.io/busymoood/docker-ide`) as an overlay picked by the developer in
-  `.env.devbox`.
+
+- auth: offload and bound concurrent Argon2 jobs (934c14c)
+- bot: index borrowed fresh seat keys (633ce68)
+- ci: make the local devbox env file optional and checkout-relative (94c5031)
+- devcontainer: rely on Busyport image metadata for SSH agent configuration and the startup hook, keeping `devcontainer.json` lean (e323cb8)
+- Bumped dev dependency `vite` from 8.3.4 to 8.4.4. (620e098)
+- Bumped indirect dependency `cookie` from 0.18.2 to 0.18.3. (b4921f3)
+
+### Fixed
+
+- bot: dispatch cart and resale alerts through bounded supervised queues  (a9dc6fe)
+- bot: fall back to a 60s period when scan periods are zero  (e965144)
+- calendar: scope claimed seat totals to the viewer  (006f2d0)
+- checkout: fence stale plans and concurrent order mutations  (a0d3233)
+- checkout: recheck quiet hours before login and before each cart POST  (c780dda)
+- home: refresh order and payment state before editing  (bdfa04a)
+- home: keep known requests on failure and offer recovery  (92dd0ed)
+- home: ignore out-of-order match responses  (4a5ed0f)
+- mailer: bound connection and delivery timeouts  (ac0d4d9)
+- parser: require pack-specific Drupal cart confirmation  (3439cc5)
+- parser: resolve yearless resale dates across seasons  (6b37e04)
+- purchases: require duo seats exactly two apart in one known row  (1a9fc0a)
+- purchases: reject ambiguous and overflowing prices  (11ecea8)
+- tickets: replace changed orders and release unpaid holds atomically  (1449b1c)
+- tickets: expire unpaid packs and confirm partial purchases explicitly  (8f16acf)
+- tickets: record resale waves atomically  (4618b6d)
 
 ## [1.1.0] - 2026-11-22
 
