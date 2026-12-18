@@ -4,6 +4,16 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-18 — Busyport Rust sur dev/jfi
+
+- `.env.devbox` local : `ghcr.io/busymoood/docker-ide:rust-dev-jfi`.
+  Le Dockerfile réutilise rustup et les chemins Cargo de Busyport. Le label
+  de l’image fournit les volumes `devbox-rust-*`, y compris celui de LazyVim.
+- Builds Busyport et Ubuntu 24.04 validés avec rust-analyzer 1.100.0.
+  Dans le devcontainer recréé, LazyVim résout `db::connect` depuis `src/main.rs`
+  vers `src/common/db.rs`. Docker répond après le démarrage malgré l’avertissement
+  initial du hook sur le socket.
+
 ### 2026-12-12 — CI : fichier `.ai.env` facultatif
 
 - `devbox-up.sh` transmet le chemin absolu de `.ai.env` uniquement si ce

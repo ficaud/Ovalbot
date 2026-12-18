@@ -8,8 +8,8 @@
 //             image: zsh/tmux/NeoVim/lazygit/OpenCode/AI Actions, `dev` user).
 //
 // Choose a Busyport tag with the full `devcontainer.metadata` label. The image
-// provides the SSH socket environment, its startup hook and Docker mounts;
-// the project declares the user and tool-state volume for both bases.
+// provides the SSH socket environment, startup hook and variant-specific
+// volumes (including devbox-rust-home for the Rust IDE).
 
 {
   "name": "OvalBot devbox",
@@ -25,11 +25,6 @@
   "remoteUser": "dev",
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
   "workspaceFolder": "/workspace",
-  "mounts": [
-    // Tool state (NeoVim/Mason, lazygit…), shared with the Busyport sessions:
-    // same volume name as the image label. Keep it literal.
-    "source=devbox-home,target=/home/dev/.local,type=volume"
-  ],
   // The wrapper selects a local Docker env file when present. Otherwise
   // forward only the optional host key by name (unset in CI).
   "runArgs": ["${localEnv:DEVBOX_ENV_ARG:--env=DEEPSEEK_API_KEY}"],
