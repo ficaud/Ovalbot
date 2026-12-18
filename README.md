@@ -70,8 +70,10 @@ holds the project toolchain and takes its **base image** from `DEVBOX_BASE_IMAGE
   - Node.js 24;
   - the SQLite CLI (`sqlite3`) and the native headers of the workspace
     (`libsqlite3-dev`, `libcurl4-openssl-dev`, `libssl-dev`, `pkg-config`).
-- **Optional "SDK" overlay** — a personal developer image, chosen by the developer in
-  `.env.devbox`.
+- **Optional Busyport Rust image** — `ghcr.io/busymoood/docker-ide:rust-dev-jfi`
+  from `dev/jfi`. LazyVim uses the workspace's pinned `rust-analyzer` through
+  rustup. Busyport manages its own `devbox-rust-*` volumes for editor state,
+  toolchains and Cargo caches, and mounts the host Docker socket.
 
 #### Prerequisites
 
@@ -94,7 +96,7 @@ uses (toolchain only). To develop inside the SDK image instead:
 
 ```bash
 cp .env.devbox.example .env.devbox
-# Uncomment DEVBOX_BASE_IMAGE (dev-jfi contains Busyport AI Actions).
+# Uncomment DEVBOX_BASE_IMAGE in .env.devbox to select Busyport Rust.
 ./scripts/devbox-up.sh --pull-base --remove-existing-container
 ```
 
