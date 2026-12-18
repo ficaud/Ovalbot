@@ -4,12 +4,7 @@
 #
 # The base image is configurable: by default a plain Ubuntu 24.04. Set
 # DEVBOX_BASE_IMAGE in .env.devbox (sourced by ./scripts/devbox-up.sh)
-# to reuse a personal devbox image. 
-#
-# With the personal image, its ENTRYPOINT (`onstart`) is inherited (it prepares
-# the tool-state volume and checks the SSH agent) and postStartCommand relays the
-# host SSH agent. On plain Ubuntu both are simply absent — postStartCommand in
-# devcontainer.json is guarded with `command -v` so neither path fails.
+# to reuse Busyport's IDE, startup hook and persistent tool volumes.
 
 ARG DEVBOX_BASE_IMAGE=ubuntu:24.04
 FROM ${DEVBOX_BASE_IMAGE}
@@ -51,12 +46,18 @@ RUN apt-get update \
 # it here (instead of the floating `stable` channel) means a `cargo` call inside
 # the container never has to download the pinned toolchain, which matters in CI
 # where the container is recreated on every run.
-ENV RUSTUP_HOME=/usr/local/rustup
-ENV CARGO_HOME=/usr/local/cargo
+# Preserve Busyport Rust's rustup proxies and cache mounts.
+ARG RUSTUP_HOME
+ARG CARGO_HOME
+ENV RUSTUP_HOME=${RUSTUP_HOME:-/usr/local/rustup}
+ENV CARGO_HOME=${CARGO_HOME:-/usr/local/cargo}
 ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
-RUN curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 https://sh.rustup.rs \
-      | sh -s -- -y --no-modify-path --default-toolchain 1.100.0 --profile minimal \
+RUN if ! command -v rustup >/dev/null; then \
+      curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 5 https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal; \
+    fi \
+    && rustup default 1.100.0 \
     && rustup component add rustfmt clippy rust-src rust-analyzer llvm-tools-preview \
     && rustc --version \
     && cargo --version
