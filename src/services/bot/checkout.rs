@@ -367,6 +367,16 @@ async fn execute_plan(
                     "checkout: pack skipped (resale churn)"
                 );
             }
+            Err(CheckoutError::UnknownVerdict(_)) => {
+                tracing::warn!(
+                    user_id,
+                    match_id,
+                    pack_id,
+                    verdict = "unknown",
+                    "checkout wave stopped: unconfirmed cart addition"
+                );
+                break;
+            }
             Err(e) if is_retryable(&e) => {
                 // Stop here; what was already added stays reported, and the
                 // request keeps waiting for the next wave.
