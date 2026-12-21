@@ -239,7 +239,7 @@
       </p>
     {:else if status === 'failed'}
       <div class="alert alert-error">
-        The bot could not complete this order. Retry to let it look for seats again.
+        The bot could not complete this order. Check your cart on the official ticketing site before retrying. Only retry once the cart is empty or expired.
       </div>
     {:else if status === 'purchased'}
       <div class="alert alert-success">Purchase confirmed — this request is complete.</div>
