@@ -149,6 +149,8 @@ pub enum PackOutcome {
     WaitingQueue,
     /// The POST was rejected as a stale form (retry-later churn).
     ExpiredForm,
+    /// No conclusive response after submission.
+    UnknownVerdict,
     /// The page lost its add-to-cart machinery (retry-later churn).
     MissingContext,
     /// The transport failed (retry-later churn).
@@ -277,6 +279,7 @@ impl CartSession for RecordingSession {
             }
             PackOutcome::SeatGone => Err(CheckoutError::SeatGone("test churn".to_string())),
             PackOutcome::WaitingQueue => Err(CheckoutError::WaitingQueue),
+            PackOutcome::UnknownVerdict => Err(CheckoutError::UnknownVerdict("unconfirmed".into())),
             PackOutcome::ExpiredForm => Err(CheckoutError::ExpiredForm),
             PackOutcome::MissingContext => Err(CheckoutError::MissingContext),
             PackOutcome::Network => Err(CheckoutError::Network("fake outage".to_string())),
