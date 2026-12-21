@@ -70,24 +70,23 @@ holds the project toolchain and takes its **base image** from `DEVBOX_BASE_IMAGE
   - Node.js 24;
   - the SQLite CLI (`sqlite3`) and the native headers of the workspace
     (`libsqlite3-dev`, `libcurl4-openssl-dev`, `libssl-dev`, `pkg-config`).
-- **Optional Busyport Rust image** — `ghcr.io/busymoood/docker-ide:rust-main`
-  from `main`. LazyVim uses the workspace's pinned `rust-analyzer` through
-  rustup. Busyport manages its own `devbox-rust-*` volumes for editor state,
-  toolchains and Cargo caches, and mounts the host Docker socket.
 
 #### Prerequisites
 
 - Docker (Docker Desktop, or Docker Engine + the Compose plugin).
 - The devcontainers CLI: `npm install -g @devcontainers/cli`.
+- Make for the shortcuts below.
 
 #### Start
 
 ```bash
-./scripts/devbox-up.sh
-devcontainer exec --workspace-folder . zsh
+make dev    # Start the container and open zsh in /workspace
+make up     # Start only
+make shell  # Open another shell in the running container
 ```
 
-The wrapper passes a repository-root `.ai.env` to Docker if present. Otherwise
+`make dev` and `make up` use `./scripts/devbox-up.sh`. The wrapper passes
+a repository-root `.ai.env` to Docker if present. Otherwise
 the devcontainer forwards `DEEPSEEK_API_KEY` from the host or `.env.devbox`
 when set. CI and fresh clones require neither file nor any AI credentials.
 
@@ -97,17 +96,13 @@ uses (toolchain only). To develop inside the SDK image instead:
 ```bash
 cp .env.devbox.example .env.devbox
 # Uncomment DEVBOX_BASE_IMAGE in .env.devbox to select Busyport Rust.
-./scripts/devbox-up.sh --pull-base --remove-existing-container
+make rebuild
+make shell
 ```
 
 The devcontainers CLI reads `${localEnv:…}` from the shell, not from `.env` files: calling
 `devcontainer up` directly also works, but falls back to the unpinned `ubuntu` image and
-ignores `.env.devbox`. Use the wrapper. It reuses an existing container; after a
-configuration or image change:
-
-```bash
-./scripts/devbox-up.sh --remove-existing-container
-```
+ignores `.env.devbox`. The wrapper reuses the existing container.
 
 Ports `3000` (Axum / built SvelteKit app) and `5173` (Vite) are published on `127.0.0.1`
 by the devcontainers CLI (`appPort`).
@@ -118,10 +113,12 @@ holds the personal SDK image reference when you want one.
 #### Update
 
 ```bash
-./scripts/devbox-up.sh --pull-base --remove-existing-container
+make rebuild  # Alias: make dev-update
 ```
 
-`--pull-base` refreshes the exact `DEVBOX_BASE_IMAGE` selected for OvalBot.
+After a configuration or image change, this pulls the selected `DEVBOX_BASE_IMAGE`,
+rebuilds without cache and starts a replacement container. The workspace and
+named volumes persist. Files stored only in the old container are lost.
 `busygo update` only updates the separate BusyGo container.
 
 ## Configuration

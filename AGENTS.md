@@ -26,6 +26,14 @@ avec Telegram en échec, email accepté, paiement et expiration simulés.
 - Tests SQLite sur le second billet et simulation d’un verdict inconnu.
   Détail des douze commits dans `doc/FIXES-TODO.md`.
 
+### 2026-12-21 — Makefile et preview Rust de Busyport
+
+- `make dev` démarre le devcontainer puis ouvre Zsh. `make up` et `make shell`
+  permettent de séparer les deux étapes. `make rebuild` (alias `make dev-update`)
+  récupère la base configurée et recrée le conteneur sans cache.
+- `.env.devbox` local : `ghcr.io/busymoood/docker-ide:preview-rust`, tag mobile
+  publié depuis `dev/jfi`. Ubuntu 24.04 reste la base par défaut et celle de la CI.
+
 ### 2026-12-18 — Busyport Rust sur dev/jfi
 
 - `.env.devbox` local : `ghcr.io/busymoood/docker-ide:rust-dev-jfi`.
