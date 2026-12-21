@@ -82,11 +82,14 @@ pub async fn delete_user(
         .execute(&state.pool)
         .await?;
 
-    sqlx::query("DELETE FROM users WHERE id = ?")
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
-
+    let removed =
+        sqlx::query_scalar::<_, String>("DELETE FROM users WHERE id = ? RETURNING status")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    if removed.as_deref() != Some("active") {
+        return Ok(StatusCode::OK);
+    }
     let promoted = promote_next_waiting(&state.pool).await?;
     if let Some(user) = promoted {
         send_welcome_if_unsent(state.mailer.as_ref(), &state.pool, user.id, &user.email).await;

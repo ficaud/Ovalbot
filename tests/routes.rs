@@ -1904,3 +1904,33 @@ async fn admin_lists_feedback_reports_newest_first(pool: SqlitePool) {
     assert_eq!(reports[0]["reporter_email"], "reporter@example.com");
     assert_eq!(reports[1]["message"], "older suggestion");
 }
+
+#[sqlx::test]
+async fn only_active_deletions_promote(pool: SqlitePool) {
+    let cookie = session_cookie(&pool, Status::Active, Role::Admin).await;
+    let next = insert_user(&pool, "next@example.com", Status::Waiting, Role::User).await;
+    for (email, initial, expected) in [
+        ("w@example.com", Status::Waiting, "waiting"),
+        ("a@example.com", Status::Active, "active"),
+    ] {
+        let target = insert_user(&pool, email, initial, Role::User).await;
+        let (status, _, _) = call(
+            &app(pool.clone()),
+            request(
+                "DELETE",
+                &format!("/api/admin/users/{target}"),
+                Some(&cookie),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let actual: String = sqlx::query_scalar("SELECT status FROM users WHERE id=?")
+            .bind(next)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+}
