@@ -1332,3 +1332,45 @@ async fn a_duo_plan_adds_the_whole_pack(pool: SqlitePool) {
         (2, 2, 2)
     );
 }
+
+#[sqlx::test]
+async fn second_ticket_sql_error_rolls_back_duo(pool: SqlitePool) {
+    let user = insert_active_user(&pool, "a@example.com").await;
+    upsert(
+        &pool,
+        user,
+        MATCH,
+        &TicketRequestInput::Duo {
+            max_price_cents: 4900,
+        },
+    )
+    .await
+    .unwrap();
+    profile(&pool, user, true, None).await;
+    let a = seat_in(9100, "19", "49.00", "CATÉGORIE 3");
+    let b = seat_in(9100, "21", "49.00", "CATÉGORIE 3");
+    offered(&pool, &[&a, &b]).await;
+
+    sqlx::query("CREATE TRIGGER reject_second BEFORE UPDATE OF claimed_by ON ticket_offers WHEN NEW.ticket_id='21' AND NEW.claimed_by IS NOT NULL BEGIN SELECT RAISE(ABORT,'second ticket'); END").execute(&pool).await.unwrap();
+    let mailer = Arc::new(RecordingMailer::new());
+    let telegram = Arc::new(RecordingTelegram::new());
+    let shop = Arc::new(RecordingShop::new());
+    let state = state(
+        pool.clone(),
+        mailer.clone(),
+        telegram.clone(),
+        shop.clone(),
+        false,
+    );
+
+    execute_plans(
+        &state,
+        &target(),
+        vec![plan(user, TicketKind::Duo, 2, vec![a.clone(), b.clone()])],
+    )
+    .await;
+
+    assert_eq!(claimed(&pool, user).await, 0);
+    assert_eq!(shop.packs.lock().unwrap()[0].1, ["19", "21"]);
+    assert_eq!(status(&pool, user).await, TicketStatus::Failed);
+}
