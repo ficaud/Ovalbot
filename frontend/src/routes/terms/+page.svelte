@@ -6,7 +6,7 @@
   <title>Terms of use — OvalBot</title>
 </svelte:head>
 
-<LegalPage title="Terms of use" updated="October 2026">
+<LegalPage title="Terms of use" updated="December 2026">
   <p>By creating an account or using OvalBot, you accept these terms of use.</p>
 
   <h2>What OvalBot does</h2>
@@ -15,9 +15,15 @@
     ticketing pages and notifies you when ticket offers appear, including on the club's official
     resale page, along with links to those offers.
   </p>
+  <p>
+    If automatic cart additions are enabled and you submit a request with your ticketing
+    credentials, OvalBot can sign in and add matching packs to your official cart.
+    You pay on the official site. Confirm each paid pack in OvalBot within 20 minutes
+    of its addition. Otherwise OvalBot may look for replacement seats.
+  </p>
   <p>OvalBot explicitly does <strong>not</strong>:</p>
   <ul>
-    <li>buy tickets for you, place orders, or add anything to your cart;</li>
+    <li>complete a purchase or pay for tickets on your behalf;</li>
     <li>sell, resell, or facilitate the resale of tickets for a fee — no commission is taken and no
       payment is processed;</li>
     <li>guarantee that you will receive an alert, or that any link it sends remains valid by the
