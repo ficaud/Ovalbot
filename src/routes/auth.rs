@@ -294,8 +294,20 @@ pub async fn logout(
 
 /// `GET /api/me` — the current account, as seen by the frontend (the root
 /// `+layout.ts` builds its route guards on this including the flags).
-pub async fn me(auth: AuthUser) -> Json<UserView> {
-    Json(UserView::from(auth.user))
+pub async fn me(State(state): State<AppState>, auth: AuthUser) -> Json<CurrentUser> {
+    let cart_alerts_available = crate::services::bot::outbox::reachable(&state, &auth.user);
+    Json(CurrentUser {
+        user: UserView::from(auth.user),
+        cart_alerts_available,
+    })
+}
+
+/// Current account with effective private cart notification availability.
+#[derive(Serialize)]
+pub struct CurrentUser {
+    #[serde(flatten)]
+    user: UserView,
+    cart_alerts_available: bool,
 }
 
 /// `GET /api/version` — crate version, shown as the discreet site footer badge.

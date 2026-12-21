@@ -13,6 +13,18 @@
 - [x] FIX-11 — docs(terms): describe automatic cart additions and manual payment
 - [x] FIX-12 — docs(privacy): document shop credential storage and usage
 
+### 2026-12-21 — OB-12, alertes panier persistantes
+
+Migration 0020. Chaque réservation et ses alertes privées sont enregistrées
+dans la même transaction. Le scanner reprend les canaux en attente au redémarrage,
+regroupe les packs par vague et écarte les places payées, libérées ou expirées.
+Sans canal privé configuré, la demande reste en attente et l’accueil le signale.
+Un accusé perdu peut produire un doublon. Le miroir et les échecs sans réservation
+restent sans garantie de reprise. OB-03 est abandonné. OB-06 reste ouvert.
+
+Tests locaux après OB-12 : 484 réussites, un test ignoré. Reprise du worker
+avec Telegram en échec, email accepté, paiement et expiration simulés.
+
 ## Décisions prises selon la liste retenue
 
 Vague 2 du 21 décembre 2026. Conserver le matching, les 20 minutes par pack,

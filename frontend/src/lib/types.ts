@@ -9,6 +9,7 @@ export interface UserView {
   created_at: string;
   activated_at: string | null;
   telegram_linked: boolean;
+  cart_alerts_available?: boolean;
   notify_email: boolean;
   notify_telegram: boolean;
   /** The saved billetterie email for the bot's automatic add-to-cart (null = not configured). */

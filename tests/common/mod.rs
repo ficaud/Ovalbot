@@ -86,12 +86,14 @@ impl Mailer for RecordingMailer {
 }
 
 pub struct RecordingTelegram {
+    pub fail_html: bool,
     pub messages: Mutex<Vec<(String, String)>>,
 }
 
 impl RecordingTelegram {
     pub fn new() -> Self {
         Self {
+            fail_html: false,
             messages: Mutex::new(Vec::new()),
         }
     }
@@ -108,6 +110,9 @@ impl Telegram for RecordingTelegram {
     }
 
     async fn send_message_html(&self, chat_id: &str, html: &str) -> Result<(), TelegramError> {
+        if self.fail_html {
+            return Err(TelegramError::Api("offline".into()));
+        }
         self.messages
             .lock()
             .unwrap()

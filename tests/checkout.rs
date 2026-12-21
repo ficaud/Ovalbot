@@ -1237,7 +1237,7 @@ async fn all_seats_gone_sends_no_notification(pool: SqlitePool) {
     assert!(telegram.messages.lock().unwrap().is_empty());
 }
 
-// Both channel preferences muted: the cart is filled but nothing is sent.
+// Both channels muted: leave the order pending without logging in.
 #[sqlx::test]
 async fn muted_channels_receive_nothing(pool: SqlitePool) {
     let user = insert_active_user(&pool, "a@example.com").await;
@@ -1274,7 +1274,9 @@ async fn muted_channels_receive_nothing(pool: SqlitePool) {
     )
     .await;
 
-    assert_eq!(claimed(&pool, user).await, 1);
+    assert_eq!(claimed(&pool, user).await, 0);
+    assert!(shop.logins.lock().unwrap().is_empty());
+    assert_eq!(status(&pool, user).await, TicketStatus::Pending);
     assert!(mailer.cart_alerts.lock().unwrap().is_empty());
     assert!(telegram.messages.lock().unwrap().is_empty());
 }
@@ -1422,5 +1424,188 @@ async fn unknown_verdict_stops_wave_without_claims(pool: SqlitePool) {
     assert_eq!(claimed(&pool, user).await, 0);
     assert_eq!(status(&pool, user).await, TicketStatus::Pending);
     assert!(mailer.cart_alerts.lock().unwrap().is_empty());
+    assert_eq!(shop.packs.lock().unwrap().len(), 1);
+}
+
+/// Complete one reservation with email accepted and Telegram unavailable.
+async fn interrupted_delivery(pool: &SqlitePool) -> (AppState, i64, Arc<RecordingMailer>) {
+    let user = insert_active_user(pool, "a@example.com").await;
+    upsert(
+        pool,
+        user,
+        MATCH,
+        &TicketRequestInput::Single {
+            quantity: 1,
+            max_price_cents: 5000,
+        },
+    )
+    .await
+    .unwrap();
+    profile(pool, user, true, Some("chat-42")).await;
+    let s = seat("s1", "45.00", "CATÉGORIE 3");
+    offered(pool, &[&s]).await;
+
+    let mailer = Arc::new(RecordingMailer::new());
+    let telegram = Arc::new(RecordingTelegram {
+        fail_html: true,
+        ..RecordingTelegram::new()
+    });
+    let shop = Arc::new(RecordingShop::new());
+    let state = state(
+        pool.clone(),
+        mailer.clone(),
+        telegram.clone(),
+        shop.clone(),
+        false,
+    );
+
+    execute_plans(
+        &state,
+        &target(),
+        vec![plan(user, TicketKind::Single, 1, vec![s.clone()])],
+    )
+    .await;
+
+    assert_eq!(mailer.cart_alerts.lock().unwrap().len(), 1);
+    let pending: Vec<(String, i64)> =
+        sqlx::query_as("SELECT channel,attempts FROM cart_notifications")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(pending, vec![("telegram".into(), 1)]);
+    (state, user, mailer)
+}
+
+/// Restart the worker after advancing the persisted retry deadline.
+async fn recover(mut state: AppState) -> usize {
+    let telegram = Arc::new(RecordingTelegram::new());
+    state.telegram = telegram.clone();
+    sqlx::query("UPDATE cart_notifications SET due=0")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    Dispatch::start(&state).drain().await;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cart_notifications")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let sent = telegram.messages.lock().unwrap().len();
+    sent
+}
+
+#[sqlx::test]
+async fn restart_retries_only_failed_channel(pool: SqlitePool) {
+    let (state, _, mailer) = interrupted_delivery(&pool).await;
+    assert_eq!(recover(state).await, 1);
+    assert_eq!(mailer.cart_alerts.lock().unwrap().len(), 1);
+}
+
+#[sqlx::test]
+async fn expired_cart_is_not_replayed(pool: SqlitePool) {
+    let (state, _, _) = interrupted_delivery(&pool).await;
+    sqlx::query("UPDATE ticket_offers SET expires_at=unixepoch()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recover(state).await, 0);
+}
+
+#[sqlx::test]
+async fn paid_cart_is_not_replayed(pool: SqlitePool) {
+    let (state, user, _) = interrupted_delivery(&pool).await;
+    let id: String = sqlx::query_scalar("SELECT reservation_id FROM cart_notifications")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    ovalbot::services::tickets::confirm_pack(&pool, user, MATCH, &id)
+        .await
+        .unwrap();
+    assert_eq!(recover(state).await, 0);
+}
+
+#[sqlx::test]
+async fn disabled_transport_cannot_authorize_checkout(pool: SqlitePool) {
+    let user = insert_active_user(&pool, "a@example.com").await;
+    upsert(
+        &pool,
+        user,
+        MATCH,
+        &TicketRequestInput::Single {
+            quantity: 1,
+            max_price_cents: 5000,
+        },
+    )
+    .await
+    .unwrap();
+    profile(&pool, user, true, None).await;
+    let s1 = seat("s1", "45.00", "CATÉGORIE 3");
+    offered(&pool, &[&s1]).await;
+
+    let mailer = Arc::new(RecordingMailer::new());
+    let telegram = Arc::new(RecordingTelegram::new());
+    let shop = Arc::new(RecordingShop::new());
+    let mut state = state(
+        pool.clone(),
+        mailer.clone(),
+        telegram.clone(),
+        shop.clone(),
+        false,
+    );
+
+    state.mailer = Arc::new(ovalbot::services::channels::mailer::NoopMailer);
+    execute_plans(
+        &state,
+        &target(),
+        vec![plan(user, TicketKind::Single, 1, vec![s1.clone()])],
+    )
+    .await;
+
+    assert_eq!(claimed(&pool, user).await, 0);
+    assert!(shop.logins.lock().unwrap().is_empty());
+    assert_eq!(status(&pool, user).await, TicketStatus::Pending);
+    assert!(mailer.cart_alerts.lock().unwrap().is_empty());
+    assert!(telegram.messages.lock().unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn outbox_failure_rolls_back_local_claim(pool: SqlitePool) {
+    let user = insert_active_user(&pool, "a@example.com").await;
+    upsert(
+        &pool,
+        user,
+        MATCH,
+        &TicketRequestInput::Single {
+            quantity: 1,
+            max_price_cents: 5000,
+        },
+    )
+    .await
+    .unwrap();
+    profile(&pool, user, true, None).await;
+    let s1 = seat("s1", "45.00", "CATÉGORIE 3");
+    offered(&pool, &[&s1]).await;
+
+    let mailer = Arc::new(RecordingMailer::new());
+    let telegram = Arc::new(RecordingTelegram::new());
+    let shop = Arc::new(RecordingShop::new());
+    let state = state(
+        pool.clone(),
+        mailer.clone(),
+        telegram.clone(),
+        shop.clone(),
+        false,
+    );
+
+    sqlx::query("CREATE TRIGGER reject_delivery BEFORE INSERT ON cart_notifications BEGIN SELECT RAISE(ABORT,'offline'); END").execute(&pool).await.unwrap();
+    execute_plans(
+        &state,
+        &target(),
+        vec![plan(user, TicketKind::Single, 1, vec![s1.clone()])],
+    )
+    .await;
+
+    assert_eq!(claimed(&pool, user).await, 0);
+    assert_eq!(status(&pool, user).await, TicketStatus::Failed);
     assert_eq!(shop.packs.lock().unwrap().len(), 1);
 }

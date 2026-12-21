@@ -112,7 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !resend && !telegram {
             tracing::warn!(
                 "CART_ENABLED is on but neither RESEND_ENABLED nor TELEGRAM_ENABLED is true: \
-                 cart alerts would be silently dropped"
+                 real cart additions will be skipped"
             );
         }
     }

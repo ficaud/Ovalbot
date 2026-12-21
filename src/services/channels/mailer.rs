@@ -30,6 +30,10 @@ pub enum MailError {
 /// offline runs never hit the network.
 #[async_trait]
 pub trait Mailer: Send + Sync {
+    /// Whether this transport can actually send messages.
+    fn configured(&self) -> bool {
+        true
+    }
     /// Sends the account-activation welcome email.
     ///
     /// # Errors
@@ -430,6 +434,10 @@ pub struct NoopMailer;
 
 #[async_trait]
 impl Mailer for NoopMailer {
+    /// Whether this transport can actually send messages.
+    fn configured(&self) -> bool {
+        false
+    }
     /// Does nothing, always `Ok(())`.
     async fn send_welcome(&self, _email: &str) -> Result<(), MailError> {
         Ok(())
