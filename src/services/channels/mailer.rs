@@ -197,6 +197,14 @@ pub fn render(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
+/// Show recorded progress without assuming the official cart is complete.
+fn interrupted_cart_html(progress: &str, cart: &str) -> String {
+    let url = super::alerts::escape_html(cart);
+    format!(
+        r#"<p>Ajout au panier interrompu. Progression enregistrée dans OvalBot : {progress}.</p><p>Vérifie le <a href="{url}">panier officiel</a> avant de relancer la demande. Pour chaque pack payé, confirme le paiement dans OvalBot dans les 20 minutes suivant l’ajout.</p>"#
+    )
+}
+
 /// Resend API request body for `POST /emails`.
 #[derive(Serialize)]
 struct OutgoingEmail<'a> {
@@ -380,17 +388,21 @@ impl Mailer for ResendMailer {
         } else {
             alert.cart_link.as_str()
         };
-        let html = render(
-            &self.templates.cart_alert_html,
-            &[
-                ("opponent", &alert.opponent),
-                ("date", &alert.date),
-                ("added", &alert.added.to_string()),
-                ("progress", &alert.progress()),
-                ("link", link),
-                ("cart_link", cart_link),
-            ],
-        );
+        let html = if alert.failed {
+            interrupted_cart_html(&alert.progress(), cart_link)
+        } else {
+            render(
+                &self.templates.cart_alert_html,
+                &[
+                    ("opponent", &alert.opponent),
+                    ("date", &alert.date),
+                    ("added", &alert.added.to_string()),
+                    ("progress", &alert.progress()),
+                    ("link", link),
+                    ("cart_link", cart_link),
+                ],
+            )
+        };
         self.send(email, &subject, &html, &alert.plain_text()).await
     }
 
@@ -526,6 +538,17 @@ mod tests {
     use super::*;
     use crate::services::channels::alerts::SeatBrief;
 
+    #[test]
+    fn interrupted_cart_reports_zero_and_partial_progress() {
+        for progress in ["0/2", "1/2"] {
+            let html = interrupted_cart_html(progress, "https://example.org/cart");
+            assert!(
+                html.contains(progress)
+                    && html.contains("interrompu")
+                    && html.contains("https://example.org/cart")
+            );
+        }
+    }
     /// `render` replaces known `{{placeholders}}` with the provided values.
     #[test]
     fn render_replaces_known_placeholders() {
