@@ -96,6 +96,17 @@ impl CalendarService {
         })
         .await??;
 
+        self.apply_events(events)
+    }
+
+    /// Reject empty feeds before computing changes or replacing the cache.
+    fn apply_events(
+        &self,
+        events: Vec<Event>,
+    ) -> Result<Vec<Change>, Box<dyn std::error::Error + Send + Sync>> {
+        if events.is_empty() {
+            return Err("empty LNR calendar".into());
+        }
         // Get the last calendar that has been saved in cache memory
         let old = self.events.read().expect("calendar cache poisoned").clone();
 
@@ -216,6 +227,23 @@ mod tests {
 
     /// `seed_events` replaces the cache: the seeded ids are the ones
     /// `snapshot` then serves (and the API guard validates against).
+    #[test]
+    fn empty_feed_preserves_calendar_until_recovery() {
+        let service = CalendarService::new();
+        let feed = |id| {
+            vec![event(
+                id,
+                TeamType::StadeRochelais,
+                TeamType::RcToulon,
+                MatchStatus::Scheduled,
+            )]
+        };
+        service.apply_events(feed(42)).unwrap();
+        assert!(service.apply_events(vec![]).is_err());
+        assert_eq!(service.snapshot()[0].id, 42);
+        service.apply_events(feed(43)).unwrap();
+        assert_eq!(service.snapshot()[0].id, 43);
+    }
     #[test]
     fn seed_events_replaces_the_cache() {
         let service = CalendarService::new();
