@@ -792,7 +792,14 @@ impl ShopSession {
         let dump = AttemptDump::from_env(pack_id, tickets, &price_range);
 
         // Step 1: refresh the page within the session (tokens are per render).
-        let (final_url, html) = fetch_with_jar(resale_url, Some(self.jar.path()))?;
+        let started = std::time::Instant::now();
+        let refresh = fetch_with_jar(resale_url, Some(self.jar.path()));
+        log::info!(
+            "[CHECKOUT] refresh pack_id={pack_id} elapsed_ms={} transport_ok={}",
+            started.elapsed().as_millis(),
+            refresh.is_ok()
+        );
+        let (final_url, html) = refresh?;
         if is_waiting_queue(&final_url, &html) {
             dump.finish("waiting_queue", Some(&html), None);
             return Err(CheckoutError::WaitingQueue);
@@ -847,12 +854,19 @@ impl ShopSession {
             dump.finish("aborted", Some(&html), None);
             return Err(CheckoutError::Aborted);
         }
-        let response = match post_form(
+        let started = std::time::Instant::now();
+        let submitted = post_form(
             &url,
             &body,
             Some(self.jar.path()),
             &add_to_cart_headers(&referer),
-        ) {
+        );
+        log::info!(
+            "[CHECKOUT] POST pack_id={pack_id} elapsed_ms={} transport_ok={}",
+            started.elapsed().as_millis(),
+            submitted.is_ok()
+        );
+        let response = match submitted {
             Ok(response) => response,
             Err(e) => {
                 dump.finish("post_network", Some(&html), None);
