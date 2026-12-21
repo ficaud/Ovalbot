@@ -6,7 +6,7 @@
   <title>Privacy policy — OvalBot</title>
 </svelte:head>
 
-<LegalPage title="Privacy policy" updated="October 2026">
+<LegalPage title="Privacy policy" updated="December 2026">
   <p>
     This policy explains what personal data OvalBot processes and what your rights are. Under the
     EU General Data Protection Regulation (GDPR), you are the beneficiary of these rights and
@@ -26,6 +26,9 @@
   <ul>
     <li><strong>Account data</strong>: email address and a password, which is hashed with Argon2id —
       we never store it in plain text.</li>
+    <li><strong>Optional ticketing credentials</strong>: your ticketing email and a reversibly
+      encrypted ticketing password. OvalBot can decrypt it to sign in and add requested packs
+      to your cart.</li>
     <li><strong>Session</strong>: a random session token stored in a browser cookie, used only to
       keep you signed in.</li>
     <li><strong>Telegram linking</strong>: if you connect a Telegram account, we store your Telegram
@@ -33,12 +36,12 @@
     <li><strong>Notification preferences</strong>: whether you want alerts by email and/or by
       Telegram.</li>
     <li><strong>Ticket requests</strong>: the criteria you declare (match, single/duo/group
-      subscription, quantity, maximum price) for the alerts you asked for.</li>
+      subscription, quantity, maximum price) and your reservations and payment confirmations.</li>
     <li><strong>Waitlist status</strong>: access may be limited by an activation queue, so we store
       your account status.</li>
   </ul>
   <p>
-    We do not collect bank or payment data (we never process payments), no tracking or analytics
+    We do not collect bank or card details (we never process payments), no tracking or analytics
     data, and no advertising identifiers.
   </p>
 
@@ -54,6 +57,7 @@
   <h2>How long we keep it</h2>
   <ul>
     <li>Account and preferences: until you or an administrator delete your account.</li>
+    <li>Ticketing credentials: until you clear them in OvalBot or your account is deleted.</li>
     <li>Sessions: until you log out or the session expires (30 days).</li>
     <li>Telegram linking: until you unlink the account or delete your account.</li>
     <li>Ticket requests: until you remove them or delete your account.</li>
@@ -61,6 +65,8 @@
 
   <h2>Who we share it with</h2>
   <ul>
+    <li>The official ticketing site receives your ticketing credentials when OvalBot signs in
+      for an automatic cart request.</li>
     <li><strong>Resend</strong>, our email provider, receives your email address solely to deliver
       the emails you requested.</li>
     <li><strong>Telegram</strong> receives alert messages (your contact data stays with us) through

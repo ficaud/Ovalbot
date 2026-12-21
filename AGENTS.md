@@ -4,6 +4,16 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-21 — Stabilisation du panier et du calendrier
+
+- Compose transmet les heures silencieuses. La suppression d’un compte en attente
+  ne provoque plus de promotion. Un calendrier vide conserve le cache précédent.
+- Messages d’échec et pages d’information révisés. Durées de connexion, de
+  rafraîchissement et d’envoi journalisées. Un verdict inconnu interrompt
+  toujours la vague sans attribution ni changement des règles de reprise.
+- Tests SQLite sur le second billet et simulation d’un verdict inconnu.
+  Détail des douze commits dans `doc/FIXES-TODO.md`.
+
 ### 2026-12-18 — Busyport Rust sur dev/jfi
 
 - `.env.devbox` local : `ghcr.io/busymoood/docker-ide:rust-dev-jfi`.
