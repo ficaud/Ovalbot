@@ -1374,3 +1374,53 @@ async fn second_ticket_sql_error_rolls_back_duo(pool: SqlitePool) {
     assert_eq!(shop.packs.lock().unwrap()[0].1, ["19", "21"]);
     assert_eq!(status(&pool, user).await, TicketStatus::Failed);
 }
+
+#[sqlx::test]
+async fn unknown_verdict_stops_wave_without_claims(pool: SqlitePool) {
+    let user = insert_active_user(&pool, "a@example.com").await;
+    upsert(
+        &pool,
+        user,
+        MATCH,
+        &TicketRequestInput::Single {
+            quantity: 2,
+            max_price_cents: 5000,
+        },
+    )
+    .await
+    .unwrap();
+    profile(&pool, user, true, None).await;
+    let s1 = seat("s1", "45.00", "CATÉGORIE 3");
+    let s2 = seat("s2", "45.00", "CATÉGORIE 3");
+    offered(&pool, &[&s1, &s2]).await;
+
+    let mailer = Arc::new(RecordingMailer::new());
+    let telegram = Arc::new(RecordingTelegram::new());
+    let shop = Arc::new(
+        RecordingShop::new().with_outcomes(vec![PackOutcome::UnknownVerdict, PackOutcome::Added]),
+    );
+    let state = state(
+        pool.clone(),
+        mailer.clone(),
+        telegram.clone(),
+        shop.clone(),
+        false,
+    );
+
+    execute_plans(
+        &state,
+        &target(),
+        vec![plan(
+            user,
+            TicketKind::Single,
+            2,
+            vec![s1.clone(), s2.clone()],
+        )],
+    )
+    .await;
+
+    assert_eq!(claimed(&pool, user).await, 0);
+    assert_eq!(status(&pool, user).await, TicketStatus::Pending);
+    assert!(mailer.cart_alerts.lock().unwrap().is_empty());
+    assert_eq!(shop.packs.lock().unwrap().len(), 1);
+}
