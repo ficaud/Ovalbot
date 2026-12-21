@@ -274,11 +274,19 @@ async fn execute_plan(
             }
         };
 
-    let mut session = match state
+    let started = std::time::Instant::now();
+    let login = state
         .cart_shop
         .login(&credentials.email, &credentials.password)
-        .await
-    {
+        .await;
+    tracing::info!(
+        user_id,
+        match_id,
+        elapsed_ms = started.elapsed().as_millis(),
+        success = login.is_ok(),
+        "checkout login finished"
+    );
+    let mut session = match login {
         Ok(session) => session,
         Err(e) if is_retryable(&e) => {
             tracing::debug!(user_id, match_id, "checkout login stopped: {e}");
