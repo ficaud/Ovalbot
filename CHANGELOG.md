@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Forward quiet hours in Compose, preserve the calendar on empty feeds and avoid promoting users on waitlist deletions.
+- Show interrupted cart additions in HTML email and clarify when to retry.
+
+### Changed
+
+- Log checkout timings and unknown verdicts. Explain cart additions and ticketing credentials in the terms and privacy pages.
+
 ## [1.1.1] - 2026-12-17
 
 ### Added
