@@ -15,7 +15,7 @@
 //!    ([`CartSession::add_pack`]) — a resale pack is atomic, so one POST per
 //!    pack, carrying every ticket of it;
 //! 4. record each confirmed pack with a shared 20-minute payment window;
-//! 5. update the request status before queueing its cumulative progress;
+//! 5. persist delivery with each pack and wake the worker after closing the wave;
 //! 6. let the notification worker handle email and Telegram independently.
 //!
 //! `SeatGone` / `WaitingQueue` are normal resale churn: the seat is skipped,
@@ -251,6 +251,10 @@ async fn execute_plan(
         return;
     }
 
+    let Some(mut wave) = super::outbox::Wave::prepare(state, user_id, target, plan.total).await
+    else {
+        return;
+    };
     let credentials =
         match shop::load_credentials(&state.pool, user_id, state.shop_key.as_ref()).await {
             Ok(Some(credentials)) => credentials,
@@ -310,11 +314,20 @@ async fn execute_plan(
         tracing::debug!(user_id, match_id, "order is being modified");
         return;
     };
+    let mut recorded = false;
     let mut added = 0usize;
     let mut hard_failure = false;
     for (pack_id, tickets) in group_packs(&plan.seats) {
         if !still_pending(state, plan).await {
             return;
+        }
+        if !wave.refresh(state).await {
+            tracing::warn!(
+                user_id,
+                match_id,
+                "checkout paused: no verified contact configuration"
+            );
+            break;
         }
         let price_range = pack_price_range(&plan.seats, pack_id);
         match session
@@ -330,10 +343,11 @@ async fn execute_plan(
                     &tickets,
                     user_id,
                     Some(&plan.request_id),
+                    Some(&wave),
                 )
                 .await
                 {
-                    Ok(true) => {}
+                    Ok(true) => recorded = true,
                     result => {
                         tracing::error!(
                             user_id,
@@ -401,27 +415,27 @@ async fn execute_plan(
         return;
     }
 
-    // The notification reports the cart content, not the wave delta: the same
-    // cumulative count drives the completion check below, so the progress the
-    // user reads is the one that closes the request.
     let claims = claimed_total(state, match_id, user_id).await;
-
-    // Per-wave notification: the 20-minute cart window makes it actionable.
-    // An unreadable count falls back to the wave delta for the alert only.
-    let alert = wave_alert(
-        target,
-        added,
-        claims.unwrap_or(added),
-        plan.total,
-        hard_failure,
-    );
     if hard_failure {
         close_request(state, plan, false).await;
     } else if claims.is_some_and(|count| count >= plan.total as usize) {
         close_request(state, plan, true).await;
     }
     drop(guard);
-    alerts.cart(user_id, alert);
+    if recorded {
+        alerts.wake();
+    } else {
+        alerts.cart(
+            user_id,
+            wave_alert(
+                target,
+                added,
+                claims.unwrap_or(added),
+                plan.total,
+                hard_failure,
+            ),
+        );
+    }
 }
 
 /// Closes a request (`accepted` on completion, `failed` on a terminal error);

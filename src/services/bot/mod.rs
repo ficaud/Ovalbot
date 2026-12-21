@@ -25,6 +25,7 @@
 pub mod checkout;
 pub mod dispatch;
 pub mod matching;
+pub(crate) mod outbox;
 pub mod purchases;
 pub mod quiet_hours;
 pub mod resale;

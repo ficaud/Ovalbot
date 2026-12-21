@@ -337,10 +337,17 @@
     <div class="card">
       <h3>Bot billetterie account</h3>
       {#if data.user.shop_email}
+        {#if data.user.cart_alerts_available === false}
+          <p class="alert alert-error">
+            Automatic cart additions are paused. Enable email or link and enable Telegram
+            in notification settings. If alerts remain unavailable, contact the administrator.
+          </p>
+        {:else}
         <p class="muted">
           Connected as <strong>{data.user.shop_email}</strong> — the bot adds matching resale seats
           to your cart and alerts you to pay.
         </p>
+        {/if}
       {:else}
         <p class="muted">
           Store your club's ticketing credentials so the bot can buy for you (automatic

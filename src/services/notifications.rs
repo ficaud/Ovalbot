@@ -111,7 +111,7 @@ pub async fn update_settings(
 ///
 /// # Returns
 /// `true` when a copy was actually sent to the channel.
-async fn mirror_to_broadcast(
+pub(crate) async fn mirror_to_broadcast(
     state: &AppState,
     recipient_ids: &[i64],
     text: &str,

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Persist private cart alerts with reservations and retry outstanding channels
+  after restart. Pause real checkout when no private channel is configured.
+
 - Forward quiet hours in Compose, preserve the calendar on empty feeds and avoid promoting users on waitlist deletions.
 - Show interrupted cart additions in HTML email and clarify when to retry.
 

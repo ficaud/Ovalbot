@@ -152,6 +152,13 @@ The backend reads these environment variables:
 | `QUIET_HOURS_END` | 8*60 | End of the quiet hours window (when there is not purcahse attempt from the bot) |
 | `PROXY_TRUSTED` | `false` | Set `true` only when the app sits behind a proxy you control: the rate limiter (`/api/register`, `/api/login`) then identifies clients by the `CF-Connecting-IP` header (Cloudflare Tunnel — set by the edge, unforgeable) or, absent, the first `X-Forwarded-For` entry (classic Nginx/Caddy). Default: the socket peer IP. |
 
+Real checkout requires email or linked Telegram enabled by the user and
+configured on the server. Migration 0020 queues alerts with each new pack.
+Run one scanner. With `BOT_ENABLED=true` it resumes outstanding channels
+on restart while the pack is unpaid and valid. Backoff is 10, 30, 60, 120
+then 180 seconds. Lost acknowledgements may cause duplicate messages.
+The broadcast mirror and failures without recorded packs remain best effort.
+
 With `CART_ENABLED=true`, pay on the official site, then **confirm each paid
 pack in OvalBot within 20 minutes of its addition**. Reopen the match's
 ticket request to see the countdown. Without confirmation the bot looks for

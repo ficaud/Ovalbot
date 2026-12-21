@@ -4,6 +4,18 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-21 — OB-12, alertes panier persistantes
+
+Migration 0020. Chaque réservation et ses alertes privées sont enregistrées
+dans la même transaction. Le scanner reprend les canaux en attente au redémarrage,
+regroupe les packs par vague et écarte les places payées, libérées ou expirées.
+Sans canal privé configuré, la demande reste en attente et l’accueil le signale.
+Un accusé perdu peut produire un doublon. Le miroir et les échecs sans réservation
+restent sans garantie de reprise. OB-03 est abandonné. OB-06 reste ouvert.
+
+Tests locaux après OB-12 : 484 réussites, un test ignoré. Reprise du worker
+avec Telegram en échec, email accepté, paiement et expiration simulés.
+
 ### 2026-12-21 — Stabilisation du panier et du calendrier
 
 - Compose transmet les heures silencieuses. La suppression d’un compte en attente

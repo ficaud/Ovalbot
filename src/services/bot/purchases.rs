@@ -735,6 +735,7 @@ pub async fn claim_seat(
         &[ticket_id.to_owned()],
         user_id,
         None,
+        None,
     )
     .await
 }
@@ -747,6 +748,7 @@ pub(super) async fn claim_pack(
     tickets: &[String],
     user_id: i64,
     generation: Option<&str>,
+    wave: Option<&super::outbox::Wave<'_>>,
 ) -> Result<bool, AppError> {
     let id = hex::encode(rand::random::<[u8; 16]>());
     let expires = time::OffsetDateTime::now_utc().unix_timestamp() + 20 * 60;
@@ -776,6 +778,9 @@ pub(super) async fn claim_pack(
             tx.rollback().await?;
             return Ok(false);
         }
+    }
+    if let Some(wave) = wave {
+        wave.enqueue(&mut tx, &id).await?;
     }
     tx.commit().await?;
     Ok(!tickets.is_empty())

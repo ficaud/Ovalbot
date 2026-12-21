@@ -44,6 +44,10 @@ pub enum TelegramError {
 /// rendered with `parse_mode: "HTML"` (the caller must pre-escape the text).
 #[async_trait]
 pub trait Telegram: Send + Sync {
+    /// Whether this transport can actually send messages.
+    fn configured(&self) -> bool {
+        true
+    }
     /// Sends a plain-text message to one chat.
     ///
     /// # Errors
@@ -199,6 +203,10 @@ pub struct NoopTelegram;
 
 #[async_trait]
 impl Telegram for NoopTelegram {
+    /// Whether this transport can actually send messages.
+    fn configured(&self) -> bool {
+        false
+    }
     /// No-op implementations: every send only reports success.
     async fn send_message(&self, _chat_id: &str, _text: &str) -> Result<(), TelegramError> {
         Ok(())

@@ -72,6 +72,14 @@ pub struct OrderLocks {
 pub struct OrderGuard<'a>(&'a OrderLocks, (i64, i64));
 
 impl OrderLocks {
+    /// Observe an in-progress wave without competing with checkout or edits.
+    pub(crate) fn busy(&self, user: i64, game: i64) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(user, game))
+    }
+
     /// Refuse concurrent mutations rather than queueing them behind network I/O.
     pub fn acquire(
         &self,
