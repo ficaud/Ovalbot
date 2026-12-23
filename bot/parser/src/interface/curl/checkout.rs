@@ -550,7 +550,22 @@ fn post_form(
     jar: Option<&PathBuf>,
     headers: &[String],
 ) -> Result<String, CheckoutError> {
+    post_form_with_timeout(url, body, jar, headers, Duration::from_secs(30))
+}
+
+/// Bound the entire transfer including redirects. A timeout never triggers a
+/// second submission: the first request may already have changed the cart.
+fn post_form_with_timeout(
+    url: &str,
+    body: &str,
+    jar: Option<&PathBuf>,
+    headers: &[String],
+    timeout: Duration,
+) -> Result<String, CheckoutError> {
     let mut easy = Easy::new();
+    easy.connect_timeout(Duration::from_secs(5))
+        .and_then(|_| easy.timeout(timeout))
+        .map_err(|e| CheckoutError::Network(e.to_string()))?;
     easy.url(url)
         .map_err(|e| CheckoutError::Network(e.to_string()))?;
     easy.post(true)
@@ -1169,6 +1184,26 @@ mod tests {
     use std::sync::LazyLock;
     use std::sync::{Arc, Mutex};
     use std::thread;
+
+    #[test]
+    fn stalled_post_is_bounded_and_never_replayed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/cart", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = Vec::new();
+            socket.read_to_end(&mut request).unwrap();
+            assert!(request.starts_with(b"POST /cart "));
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err());
+        });
+        let start = std::time::Instant::now();
+        let result = post_form_with_timeout(&url, "a=1", None, &[], Duration::from_millis(150));
+        assert!(matches!(result, Err(CheckoutError::Network(_))));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        server.join().unwrap();
+    }
 
     // Captured live from the open UBB resale page on 2026-10-21 (anonymous
     // capture: no form_token, user.uid = 0).
