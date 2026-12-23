@@ -10,6 +10,17 @@ use crate::{
 };
 use scraper::{Html, Selector};
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
+/// Fixed site selectors shared by all scans.
+static PACKS: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("div.js-listing-plain[data-json]").unwrap());
+/// Drupal category metadata.
+static SETTINGS: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse("script[data-drupal-selector='drupal-settings-json']").unwrap()
+});
+/// Fallback for unfamiliar ticket markup.
+static SPAN: LazyLock<Selector> = LazyLock::new(|| Selector::parse("span").unwrap());
 
 /// Private module containing the JSON structures used for deserializing the seat information from the HTML content
 /// of the Stade Rochelais website.
@@ -69,9 +80,7 @@ pub struct LarochellSeatParser;
 /// # Returns
 /// A map of category id -> category name (e.g. "Pelouse", "Tribune Or"); empty when absent
 fn extract_category_names(document: &Html) -> HashMap<String, String> {
-    let script_selector =
-        Selector::parse("script[data-drupal-selector='drupal-settings-json']").unwrap();
-    let settings_json = match document.select(&script_selector).next() {
+    let settings_json = match document.select(&SETTINGS).next() {
         Some(script) => script.text().collect::<String>(),
         None => return HashMap::new(),
     };
@@ -100,10 +109,6 @@ pub fn parse_seat(html: &str, _encounter: Encounter) -> Vec<Seat> {
     // Parse the HTML content using the scraper crate to create a document object
     let document = Html::parse_document(html);
 
-    // Define the CSS selector for the elements containing seat information
-    let pack_selector = Selector::parse("div.js-listing-plain[data-json]").unwrap();
-    let span_selector = Selector::parse("span").unwrap();
-
     // Extract the category names from the page context
     let category_names = extract_category_names(&document);
 
@@ -113,7 +118,7 @@ pub fn parse_seat(html: &str, _encounter: Encounter) -> Vec<Seat> {
     // The seat information is contained in elements with the class `js-listing-plain` and a `data-json` attribute, which contains a JSON string with the seat details.
     // The function iterates over each of these elements, parses the JSON data to extract the seat information, and constructs `Seat` instances based on the extracted data,
     // including the seat composition and actions that can be performed on the seat (like adding to cart).
-    for pack_el in document.select(&pack_selector) {
+    for pack_el in document.select(&PACKS) {
         let data_json = match pack_el.value().attr("data-json") {
             Some(j) => j,
             None => continue,
@@ -126,31 +131,23 @@ pub fn parse_seat(html: &str, _encounter: Encounter) -> Vec<Seat> {
             }
         };
 
-        for (ticket_id, ticket) in &pack.tickets {
-            let seat_doc = Html::parse_fragment(&ticket.seat_info);
-            let seat_text = seat_doc
-                .select(&span_selector)
-                .next()
-                .map(|el| el.text().collect::<String>())
-                .unwrap_or_default();
-
-            // Determine the category of the seat based on the category ID from the pack and the category names extracted from the page context
-            let category = pack
-                .category_id
-                .as_deref()
-                .and_then(|id| category_names.get(id))
-                .cloned()
-                .unwrap_or_default();
+        let category = pack
+            .category_id
+            .as_ref()
+            .and_then(|id| category_names.get(id))
+            .map_or("", String::as_str);
+        for (ticket_id, ticket) in pack.tickets {
+            let seat_text = seat_label(&ticket.seat_info);
 
             // Construct a `Seat` instance based on the extracted seat information
             seats.push(Seat {
                 id: SeatId {
                     pack_id: pack.pack_id,
-                    ticket_id: ticket_id.clone(),
+                    ticket_id,
                 },
                 seat_info: SeatInfo {
-                    full_name: seat_text.clone(),
-                    composition: get_seat_composition(&seat_text, &category),
+                    composition: get_seat_composition(&seat_text, category),
+                    full_name: seat_text,
                 },
                 price: pack.amount_by_ticket.clone(),
             });
@@ -158,6 +155,26 @@ pub fn parse_seat(html: &str, _encounter: Encounter) -> Vec<Seat> {
     }
 
     seats
+}
+
+/// Decode the site's plain first span directly. Delegate nested tags, other
+/// entities and HTML newline/null normalization to the full fragment parser.
+fn seat_label(fragment: &str) -> String {
+    if let Some((body, _)) = fragment
+        .strip_prefix("<div class=\"seat\"><span>")
+        .and_then(|s| s.split_once("</span>"))
+        && !body.contains(['<', '\r', '\0'])
+    {
+        let label = body.replace("&bull;", "•");
+        if !label.contains('&') {
+            return label;
+        }
+    }
+    Html::parse_fragment(fragment)
+        .select(&SPAN)
+        .next()
+        .map(|span| span.text().collect())
+        .unwrap_or_default()
 }
 
 /// Extracts the pack identities of a resale page: one entry per pack that
@@ -171,10 +188,9 @@ pub fn parse_seat(html: &str, _encounter: Encounter) -> Vec<Seat> {
 /// One `(pack_id, ticket_ids)` pair per readable pack
 pub fn parse_pack_ticket_ids(html: &str) -> Vec<(u64, Vec<String>)> {
     let document = Html::parse_document(html);
-    let pack_selector = Selector::parse("div.js-listing-plain[data-json]").unwrap();
 
     let mut packs = Vec::new();
-    for pack_el in document.select(&pack_selector) {
+    for pack_el in document.select(&PACKS) {
         let Some(data_json) = pack_el.value().attr("data-json") else {
             continue;
         };
@@ -182,7 +198,7 @@ pub fn parse_pack_ticket_ids(html: &str) -> Vec<(u64, Vec<String>)> {
             Ok(p) => p,
             Err(_) => continue,
         };
-        packs.push((pack.pack_id, pack.tickets.keys().cloned().collect()));
+        packs.push((pack.pack_id, pack.tickets.into_keys().collect()));
     }
     packs
 }
@@ -203,7 +219,6 @@ pub fn parse_pack_ticket_ids(html: &str) -> Vec<(u64, Vec<String>)> {
 /// # Returns
 /// A `SeatComposition` struct containing the parsed seat composition information
 fn get_seat_composition(seat_info: &str, category: &str) -> SeatComposition {
-    let parts: Vec<&str> = seat_info.split('•').map(|s| s.trim()).collect();
     let mut composition = SeatComposition {
         category: category.to_string(),
         bloc: String::new(),
@@ -211,13 +226,13 @@ fn get_seat_composition(seat_info: &str, category: &str) -> SeatComposition {
         seat_number: 0,
     };
 
-    for part in parts {
-        if part.starts_with("Bloc") {
-            composition.bloc = part.replacen("Bloc", "", 1).trim().to_string();
-        } else if part.starts_with("Rang") {
-            composition.row = part.replacen("Rang", "", 1).trim().to_string();
-        } else if part.starts_with("Siège")
-            && let Ok(num) = part.replacen("Siège", "", 1).trim().parse::<u64>()
+    for part in seat_info.split('•').map(str::trim) {
+        if let Some(bloc) = part.strip_prefix("Bloc") {
+            composition.bloc = bloc.trim().to_string();
+        } else if let Some(row) = part.strip_prefix("Rang") {
+            composition.row = row.trim().to_string();
+        } else if let Some(number) = part.strip_prefix("Siège")
+            && let Ok(num) = number.trim().parse::<u64>()
         {
             composition.seat_number = num;
         }
@@ -237,11 +252,36 @@ impl ParseSeat for LarochellSeatParser {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
-
     use super::*;
     use crate::core::club::ClubType;
     use crate::fixture::gz_html;
+
+    #[test]
+    fn seat_label_agrees_with_html_fragment_parser() {
+        for body in [
+            "Rang I &bull; Siège 21",
+            "Bloc A &amp; B",
+            "<b>Bloc</b> A",
+            "&#8226; &nbsp;",
+            "A\r\nB",
+            "A\0B",
+            "&amp;bull;",
+            "",
+            "SUD • É",
+        ] {
+            let fragment =
+                format!("<div class=\"seat\"><span>{body}</span><span>ignored</span></div>");
+            let expected: String = Html::parse_fragment(&fragment)
+                .select(&SPAN)
+                .next()
+                .unwrap()
+                .text()
+                .collect();
+            assert_eq!(seat_label(&fragment), expected, "{body:?}");
+        }
+        assert_eq!(seat_label("<span>unclosed"), "unclosed");
+        assert_eq!(seat_label("<div>no label</div>"), "");
+    }
 
     // Captured live from a resale page (open basketball resale) on 2026-10-18:
     // https://billetterie.staderochelais.com/fr/product/1368/revente_j6_23_oct_stade_rochelais_evreux

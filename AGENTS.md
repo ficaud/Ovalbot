@@ -4,6 +4,13 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-23 — Refonte Rust du parser et du matching
+
+Branche `experiment/rust-optimized`. Sélecteurs partagés et lecture directe
+des libellés simples avec repli HTML. Packs et critères calculés par vague.
+Comparaison au commit `2e92e9a` dans `doc/BENCHMARK_RUST.md` : 486 tests
+réussis, un ignoré, aucune divergence dans les cas mesurés.
+
 ### 2026-12-21 — OB-12, alertes panier persistantes
 
 Migration 0020. Chaque réservation et ses alertes privées sont enregistrées
