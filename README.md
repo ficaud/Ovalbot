@@ -173,7 +173,7 @@ the channel by **that bot**See `.env.example` for a ready-to-copy template.
 
 ### Measure scanner traffic
 
-Discovery and direct resale polls share an anonymous curl client. Connections
+The scanner uses two anonymous curl clients. Connections
 can be reused while the server keeps them open. The scanner requests gzip
 when libcurl supports it and rejects decoded pages larger than 16 MiB.
 It always requests the page again; checkout sessions stay isolated.
@@ -183,6 +183,15 @@ new connections, time to first byte (`ttfb`), total transfer time and downloaded
 vs decoded bytes. A successful direct GET with `new_connections=Some(0)`
 used an existing connection. `scan parse` reports parsing time separately.
 See [the local network benchmark](doc/BENCHMARK_RUST.md#réseau-et-parsing).
+
+At most two anonymous reads overlap. During discovery the scanner may fetch
+the oldest known listing, then checks the product URL, title, date, calendar
+binding and position against the refreshed registry before using the result.
+Other listings are fetched in pairs. Writes and cart operations remain ordered.
+A waiting queue makes subsequent reads sequential for this tick; HTTP 429 stops
+new anonymous reads until the next tick. Missed ticks are skipped.
+Checkout POSTs have a 5 s connection timeout and a 30 s total timeout.
+See the [V2 replay and limitations](doc/BENCHMARK_RUST_V2.md).
 
 ### Diagnose a checkout failure (dump mode)
 
