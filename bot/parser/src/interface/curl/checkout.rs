@@ -155,12 +155,7 @@ pub struct ActionContext {
 /// # Returns
 /// The parsed settings, or `None` when the script is absent or not JSON
 fn parse_drupal_settings(document: &Html) -> Option<serde_json::Value> {
-    let selector = Selector::parse("script[data-drupal-selector='drupal-settings-json']").unwrap();
-    let text = document
-        .select(&selector)
-        .next()?
-        .text()
-        .collect::<String>();
+    let text = parse_seat::settings_text(document)?;
     serde_json::from_str(&text).ok()
 }
 
@@ -212,9 +207,10 @@ fn action_context(
         .unwrap_or(DEFAULT_THEME)
         .to_string();
 
-    let slider_selector = Selector::parse("input.hubber-slider-input").unwrap();
+    static SLIDER: std::sync::LazyLock<Selector> =
+        std::sync::LazyLock::new(|| Selector::parse("input.hubber-slider-input").unwrap());
     let (price_min, price_max) = document
-        .select(&slider_selector)
+        .select(&SLIDER)
         .next()
         .and_then(|slider| {
             Some((
