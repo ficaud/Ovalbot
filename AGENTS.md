@@ -4,6 +4,14 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-23 — Optimisations Rust V2
+
+Branche `experiment/rust-optimized-v2` depuis `18ffe0c`. POST bornés, DOM
+partagé au checkout, lots de 100 offres, migration 0021, deux lectures
+anonymes avec revalidation de la première et réglages Drupal empruntés.
+495 tests réussis, un ignoré avec `-j1`. Banc local et limites dans
+`doc/BENCHMARK_RUST_V2.md`. Le parsing incrémental reste expérimental.
+
 ### 2026-12-23 — Connexions du scanner et compression
 
 Sur `experiment/rust-optimized`, le scanner réutilise son client curl anonyme

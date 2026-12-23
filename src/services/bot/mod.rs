@@ -1,6 +1,6 @@
 //! Background ticket resale scanner (the bot).
 //!
-//! Two passes per tick:
+//! Two passes per tick, with one speculative listing read during discovery:
 //! 1. **Discovery** (every `BOT_HOME_REFRESH_SECS`): fetch the billetterie
 //!    home page, resolve each card against the calendar snapshot
 //!    ([`crate::services::bot::matching`]) and persist every open resale link in
@@ -276,12 +276,9 @@ fn resolve_encounters(encounters: &[Encounter], events: &[calendar::Event]) -> V
 
 // ============================== DIRECT POLL PASS ==============================
 
-/// Polls every stored resale link directly: fetches the product page, records
-/// the seats and alerts the requesters. The DB drives the loop, so a queued
-/// home page changes nothing here.
-///
-/// Fetch/dB failures warn and continue — one broken link cannot skip the
-/// others.
+/// Consume listings in registry order, including a validated first read.
+/// A queue switches the remaining reads to serial mode; a rate limit ends
+/// the pass after the current pair.
 async fn poll_links(
     state: &AppState,
     scanners: [&Scanner; 2],
@@ -382,8 +379,8 @@ async fn fetch_listing(scanner: &Scanner, target: &ScanTarget) -> Listing {
     Listing { started, result }
 }
 
-/// Polls one stored resale link: retirement of past-dated matches first, then
-/// the seat fetch, the durable recording, the purchase phase and finally the
+/// Processes one listing: retirement of past-dated matches first, then
+/// durable recording, the purchase phase and finally the
 /// (best-effort) alert. Purchase comes before alerting so a slow notification
 /// channel cannot cost the resale window.
 async fn poll_one(

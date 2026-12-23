@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- Overlap up to two anonymous reads, reuse one checkout DOM per listing,
+  borrow Drupal settings, and batch offer inserts. Migration 0021 adds
+  partial indexes for pending buyers and claimed seats.
 - Reuse anonymous scanner connections, request gzip, limit decoded pages to
   16 MiB and log transfer and parsing times separately at debug level.
 - Reuse seat selectors, decode simple ticket labels directly, and prepare
@@ -16,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bound checkout POSTs to 30 seconds including connection and redirects.
 - Persist private cart alerts with reservations and retry outstanding channels
   after restart. Pause real checkout when no private channel is configured.
 
