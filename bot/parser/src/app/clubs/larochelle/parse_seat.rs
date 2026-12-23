@@ -187,8 +187,11 @@ fn seat_label(fragment: &str) -> String {
 /// # Returns
 /// One `(pack_id, ticket_ids)` pair per readable pack
 pub fn parse_pack_ticket_ids(html: &str) -> Vec<(u64, Vec<String>)> {
-    let document = Html::parse_document(html);
+    pack_ticket_ids(&Html::parse_document(html))
+}
 
+/// Inspect a parsed listing without rebuilding the checkout document.
+pub(crate) fn pack_ticket_ids(document: &Html) -> Vec<(u64, Vec<String>)> {
     let mut packs = Vec::new();
     for pack_el in document.select(&PACKS) {
         let Some(data_json) = pack_el.value().attr("data-json") else {

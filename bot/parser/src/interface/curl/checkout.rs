@@ -151,11 +151,10 @@ pub struct ActionContext {
 /// lazily (a strict typed struct breaks on any new key shape).
 ///
 /// # Arguments
-/// * `html` - The resale page HTML
+/// * `document` - The parsed resale page
 /// # Returns
 /// The parsed settings, or `None` when the script is absent or not JSON
-fn parse_drupal_settings(html: &str) -> Option<serde_json::Value> {
-    let document = Html::parse_document(html);
+fn parse_drupal_settings(document: &Html) -> Option<serde_json::Value> {
     let selector = Selector::parse("script[data-drupal-selector='drupal-settings-json']").unwrap();
     let text = document
         .select(&selector)
@@ -183,7 +182,16 @@ fn parse_drupal_settings(html: &str) -> Option<serde_json::Value> {
 /// # Returns
 /// The page context, or `None` when the add-to-cart machinery is absent
 pub fn extract_action_context(html: &str, fallback_url: Option<&str>) -> Option<ActionContext> {
-    let settings = parse_drupal_settings(html)?;
+    action_context(&Html::parse_document(html), html, fallback_url)
+}
+
+/// Reuse the pack guard's DOM and keep raw HTML for escaped BigPipe forms.
+fn action_context(
+    document: &Html,
+    html: &str,
+    fallback_url: Option<&str>,
+) -> Option<ActionContext> {
+    let settings = parse_drupal_settings(document)?;
 
     let ajax_url = settings
         .pointer("/ajax/edit-add-to-cart/url")
@@ -205,7 +213,7 @@ pub fn extract_action_context(html: &str, fallback_url: Option<&str>) -> Option<
         .to_string();
 
     let slider_selector = Selector::parse("input.hubber-slider-input").unwrap();
-    let (price_min, price_max) = Html::parse_document(html)
+    let (price_min, price_max) = document
         .select(&slider_selector)
         .next()
         .and_then(|slider| {
@@ -256,8 +264,8 @@ fn default_ajax_url(resale_url: &str) -> String {
 /// * `html` - The resale page HTML
 /// # Returns
 /// A compact `key=value` diagnostic
-fn context_diagnostic(html: &str) -> String {
-    let settings = parse_drupal_settings(html);
+fn context_diagnostic(document: &Html, html: &str) -> String {
+    let settings = parse_drupal_settings(document);
     let has_ajax_entry = settings
         .as_ref()
         .and_then(|value| value.pointer("/ajax/edit-add-to-cart/url"))
@@ -825,7 +833,8 @@ impl ShopSession {
         // injected by a BigPipe lazy builder after the initial render, so a
         // curl fetch legitimately sees none: in that case the plan's ids (fresh
         // from the scan) are trusted and the POST verdict decides.
-        let listed = parse_seat::parse_pack_ticket_ids(&html);
+        let document = Html::parse_document(&html);
+        let listed = parse_seat::pack_ticket_ids(&document);
         if !listed.is_empty() {
             let fresh = listed
                 .iter()
@@ -848,14 +857,15 @@ impl ShopSession {
         }
 
         // Step 3: rebuild the add-to-cart context (settings + form id).
-        let Some(mut context) = extract_action_context(&html, Some(resale_url)) else {
+        let Some(mut context) = action_context(&document, &html, Some(resale_url)) else {
             log::warn!(
                 "[CHECKOUT] add-to-cart context missing from the resale page ({})",
-                context_diagnostic(&html)
+                context_diagnostic(&document, &html)
             );
             dump.finish("missing_context", Some(&html), None);
             return Err(CheckoutError::MissingContext);
         };
+        drop(document);
         if context.price_min.is_empty() || context.price_max.is_empty() {
             context.price_min = price_range.0;
             context.price_max = price_range.1;
@@ -1191,7 +1201,9 @@ mod tests {
         let url = format!("http://{}/cart", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let mut request = Vec::new();
             socket.read_to_end(&mut request).unwrap();
             assert!(request.starts_with(b"POST /cart "));
@@ -1325,7 +1337,7 @@ mod tests {
         );
         assert!(extract_action_context(&no_form, Some("https://shop.example/x")).is_none());
 
-        let diagnostic = context_diagnostic(page);
+        let diagnostic = context_diagnostic(&Html::parse_document(page), page);
         assert!(diagnostic.contains("settings=true"), "{diagnostic}");
         assert!(diagnostic.contains("ajax_entry=false"), "{diagnostic}");
         assert!(diagnostic.contains("form_build_id=true"), "{diagnostic}");
