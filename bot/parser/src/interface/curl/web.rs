@@ -8,6 +8,9 @@ use std::time::Duration;
 /// Upper bound on decoded HTML, including compressed responses.
 const MAX_HTML: usize = 16 * 1024 * 1024;
 
+/// Rate-limit signal across the string-based FetchHtml boundary.
+pub const RATE_LIMITED: &str = "HTTP 429";
+
 /// One sequential scan loop can use different blocking threads over time.
 /// Retain curl's connection, TLS session and DNS caches between those GETs.
 pub struct WebClient {
@@ -81,6 +84,9 @@ fn fetch_html(easy: &mut Easy, url: &str) -> Result<Fetched, Box<dyn std::error:
         return Err("scanner HTML exceeds 16 MiB decoded".into());
     }
     result?;
+    if easy.response_code()? == 429 {
+        return Err(RATE_LIMITED.into());
+    }
     let final_url = match easy.effective_url()? {
         Some(u) => u.to_owned(),
         None => url.to_owned(),
@@ -106,6 +112,21 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn rate_limit_is_not_an_empty_listing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 4096]).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        assert_eq!(WebClient::new().get_html(&url).unwrap_err(), RATE_LIMITED);
+        server.join().unwrap();
+    }
 
     #[test]
     fn reuses_socket_across_redirect_and_gzip_then_reconnects() {

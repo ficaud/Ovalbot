@@ -36,6 +36,7 @@ use std::time::Instant;
 use parser::core::encounter::Encounter;
 use parser::core::seat::Seat;
 use parser::interface::club_manager;
+use parser::interface::curl::web::RATE_LIMITED;
 use parser::interface::ScanError;
 use scanner::app::scan::Scanner;
 
@@ -69,7 +70,9 @@ pub fn spawn(state: AppState) {
     tokio::spawn(async move {
         let alerts = Dispatch::start(&state);
         let scanner = Scanner::default();
+        let second = Scanner::default();
         let mut interval = tokio::time::interval(Duration::from_secs(poll_secs));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Last successful home discovery, to pace the next one. Empty at
         // startup so the first tick discovers immediately (cold start).
         let mut last_refresh: Option<Instant> = None;
@@ -95,7 +98,7 @@ pub fn spawn(state: AppState) {
                 tracing::warn!("failed to expire unpaid reservations: {e}");
                 continue;
             }
-            poll_links(&state, &scanner, quiet_now, &alerts).await;
+            poll_links(&state, [&scanner, &second], quiet_now, &alerts).await;
         }
     });
 }
@@ -252,7 +255,12 @@ fn resolve_encounters(encounters: &[Encounter], events: &[calendar::Event]) -> V
 ///
 /// Fetch/dB failures warn and continue — one broken link cannot skip the
 /// others.
-async fn poll_links(state: &AppState, scanner: &Scanner, is_quiet_hours: bool, alerts: &Dispatch) {
+async fn poll_links(
+    state: &AppState,
+    scanners: [&Scanner; 2],
+    is_quiet_hours: bool,
+    alerts: &Dispatch,
+) {
     let targets = match resale::links_to_scan(&state.pool).await {
         Ok(targets) => targets,
         Err(e) => {
@@ -264,9 +272,74 @@ async fn poll_links(state: &AppState, scanner: &Scanner, is_quiet_hours: bool, a
         tracing::debug!("resale poll: no stored link yet (waiting for the first discovery)");
         return;
     }
-    for target in &targets {
-        poll_one(state, scanner, target, is_quiet_hours, alerts).await;
+    let mut pending = targets.iter();
+    let mut serial = false;
+    while let Some(first) = pending.next() {
+        let second = if serial { None } else { pending.next() };
+        // The first listing can go straight to checkout while the second GET
+        // is running. Only the read-only work overlaps; writes stay ordered.
+        let (first_status, next) = tokio::join!(
+            async {
+                let result = fetch_listing(scanners[0], first).await;
+                let status = result.pacing();
+                poll_one(state, first, result, is_quiet_hours, alerts).await;
+                status
+            },
+            async {
+                match second {
+                    Some(target) => Some((target, fetch_listing(scanners[1], target).await)),
+                    None => None,
+                }
+            }
+        );
+        let mut status = first_status;
+        if let Some((target, result)) = next {
+            status = status.max(result.pacing());
+            poll_one(state, target, result, is_quiet_hours, alerts).await;
+        }
+        match status {
+            Pacing::Normal => {}
+            Pacing::Serial => serial = true,
+            Pacing::Stop => break,
+        }
     }
+}
+
+/// Back off for the rest of this tick after queue or rate-limit responses.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Pacing {
+    Normal,
+    Serial,
+    Stop,
+}
+
+/// Result of a read-only poll, before any database or cart operation.
+struct Listing {
+    started: Instant,
+    result: Option<Result<Vec<Seat>, ScanError>>,
+}
+
+impl Listing {
+    /// A queue disables parallelism; a rate limit stops scheduling new reads.
+    fn pacing(&self) -> Pacing {
+        match &self.result {
+            Some(Err(ScanError::Fetch(e))) if e == RATE_LIMITED => Pacing::Stop,
+            Some(Err(ScanError::WaitingQueue)) => Pacing::Serial,
+            _ => Pacing::Normal,
+        }
+    }
+}
+
+/// Skip retired pages before issuing a request. None means retire the link.
+async fn fetch_listing(scanner: &Scanner, target: &ScanTarget) -> Listing {
+    let started = Instant::now();
+    let encounter = target.to_encounter();
+    let result = if encounter.date_passed_in_season(crate::services::calendar::SEASON_START) {
+        None
+    } else {
+        Some(scanner.fetch_seats(encounter).await)
+    };
+    Listing { started, result }
 }
 
 /// Polls one stored resale link: retirement of past-dated matches first, then
@@ -275,17 +348,16 @@ async fn poll_links(state: &AppState, scanner: &Scanner, is_quiet_hours: bool, a
 /// channel cannot cost the resale window.
 async fn poll_one(
     state: &AppState,
-    scanner: &Scanner,
     target: &ScanTarget,
+    listing: Listing,
     is_quiet_hours: bool,
     alerts: &Dispatch,
 ) {
-    let poll_started = Instant::now();
-    let encounter = target.to_encounter();
+    let poll_started = listing.started;
 
     // A link whose match is over is removed, not polled: the product page
     // could be recycled by a later wave.
-    if encounter.date_passed_in_season(crate::services::calendar::SEASON_START) {
+    let Some(result) = listing.result else {
         match resale::delete_one(&state.pool, &target.title, &target.date).await {
             Ok(removed) if removed => tracing::info!(
                 title = %target.title,
@@ -297,9 +369,9 @@ async fn poll_one(
             Err(e) => tracing::warn!("failed to remove past-dated resale link: {e}"),
         }
         return;
-    }
+    };
 
-    let seats = match scanner.fetch_seats(encounter).await {
+    let seats = match result {
         Ok(seats) => seats,
         Err(ScanError::WaitingQueue) => {
             mark_and_continue(state, target, ScanStatus::Queue).await;
@@ -536,6 +608,21 @@ mod env_helpers_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_pages_keep_the_strongest_backoff() {
+        let pacing = |e| {
+            Listing {
+                started: Instant::now(),
+                result: Some(Err(e)),
+            }
+            .pacing()
+        };
+        let queue = pacing(ScanError::WaitingQueue);
+        let limited = pacing(ScanError::Fetch("HTTP 429".into()));
+        assert!(queue == Pacing::Serial);
+        assert!(queue.max(limited) == Pacing::Stop);
+        assert!(pacing(ScanError::Fetch("offline".into())) == Pacing::Normal);
+    }
     use super::*;
     use calendar::{Event, MatchStatus, Team, TeamType};
     use parser::core::club::ClubType;
