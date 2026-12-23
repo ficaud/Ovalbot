@@ -24,7 +24,7 @@ use crate::common::time;
 // ============================== TYPES ==============================
 
 /// One persisted resale link to poll directly.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
 pub struct ScanTarget {
     /// Encounter title (stable key half).
     pub title: String,

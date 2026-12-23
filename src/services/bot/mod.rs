@@ -92,13 +92,42 @@ pub fn spawn(state: AppState) {
                 None => {}
             }
             in_quiet = Some(quiet_now);
-            discover_home(&state, &scanner, &club, home_secs, &mut last_refresh).await;
             expire_finished_requests(&state).await;
             if let Err(e) = tickets::expire_unpaid(&state.pool).await {
                 tracing::warn!("failed to expire unpaid reservations: {e}");
                 continue;
             }
-            poll_links(&state, [&scanner, &second], quiet_now, &alerts).await;
+            let mut pacing = Pacing::Normal;
+            let mut prefetched = None;
+            if last_refresh.is_none_or(|at: Instant| at.elapsed().as_secs() >= home_secs) {
+                // Overlap only the oldest stored link with discovery. Reload
+                // the ordered registry before consuming any speculative data.
+                let oldest = resale::links_to_scan(&state.pool)
+                    .await
+                    .ok()
+                    .and_then(|links| links.into_iter().next());
+                let (home, first) = tokio::join!(
+                    discover_home(&state, &scanner, &club, &mut last_refresh),
+                    async {
+                        let target = oldest?;
+                        let listing = fetch_listing(&second, &target).await;
+                        Some((target, listing))
+                    }
+                );
+                pacing = home;
+                prefetched = first;
+            }
+            if pacing != Pacing::Stop {
+                poll_links(
+                    &state,
+                    [&scanner, &second],
+                    quiet_now,
+                    &alerts,
+                    pacing,
+                    prefetched,
+                )
+                .await;
+            }
         }
     });
 }
@@ -173,20 +202,13 @@ fn scan_interval(seconds: u64) -> u64 {
 /// * `state` - shared app dependencies (pool + calendar snapshot)
 /// * `club` - the club to discover
 /// * `scanner` - anonymous transport shared with resale polling
-/// * `home_secs` - the discovery cadence
 /// * `last_refresh` - pacing state, updated on the first success
 async fn discover_home(
     state: &AppState,
     scanner: &Scanner,
     club: &parser::core::club::Club,
-    home_secs: u64,
     last_refresh: &mut Option<Instant>,
-) {
-    // The first tick always discovers (cold start; the table may be empty).
-    if !last_refresh.is_none_or(|at| at.elapsed().as_secs() >= home_secs) {
-        return;
-    }
-
+) -> Pacing {
     match scanner.discover(club.clone()).await {
         Ok(encounters) => {
             // Resolve every encounter against the calendar snapshot: it is
@@ -213,11 +235,16 @@ async fn discover_home(
         }
         Err(ScanError::WaitingQueue) => {
             tracing::warn!("bot home refresh blocked by waiting queue; stored links keep polling");
+            return Pacing::Serial;
         }
         Err(ScanError::Fetch(e)) => {
             tracing::warn!("bot home refresh failed: {e}");
+            if e == RATE_LIMITED {
+                return Pacing::Stop;
+            }
         }
     }
+    Pacing::Normal
 }
 
 /// Resolves every encounter against the calendar snapshot.
@@ -260,6 +287,8 @@ async fn poll_links(
     scanners: [&Scanner; 2],
     is_quiet_hours: bool,
     alerts: &Dispatch,
+    pacing: Pacing,
+    prefetched: Option<(ScanTarget, Listing)>,
 ) {
     let targets = match resale::links_to_scan(&state.pool).await {
         Ok(targets) => targets,
@@ -273,7 +302,18 @@ async fn poll_links(
         return;
     }
     let mut pending = targets.iter();
-    let mut serial = false;
+    let mut serial = pacing == Pacing::Serial;
+    if let Some((old, listing)) = prefetched {
+        let backoff = listing.pacing();
+        if targets.first() == Some(&old) {
+            pending.next();
+            poll_one(state, &old, listing, is_quiet_hours, alerts).await;
+        }
+        if backoff == Pacing::Stop {
+            return;
+        }
+        serial |= backoff == Pacing::Serial;
+    }
     while let Some(first) = pending.next() {
         let second = if serial { None } else { pending.next() };
         // The first listing can go straight to checkout while the second GET
@@ -608,6 +648,29 @@ mod env_helpers_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prefetch_identity_includes_product_and_calendar_binding() {
+        let old = ScanTarget {
+            title: "A".into(),
+            date: "B".into(),
+            resale_link: "first".into(),
+            match_id: None,
+        };
+        assert_ne!(
+            old,
+            ScanTarget {
+                resale_link: "second".into(),
+                ..old.clone()
+            }
+        );
+        assert_ne!(
+            old,
+            ScanTarget {
+                match_id: Some(7),
+                ..old.clone()
+            }
+        );
+    }
     #[test]
     fn concurrent_pages_keep_the_strongest_backoff() {
         let pacing = |e| {
