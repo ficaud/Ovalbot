@@ -1669,6 +1669,7 @@ dependencies = [
  "chrono-tz",
  "curl",
  "flate2",
+ "html5ever",
  "log",
  "scraper 0.26.0",
  "serde",
