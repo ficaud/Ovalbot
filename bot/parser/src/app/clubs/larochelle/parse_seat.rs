@@ -80,9 +80,8 @@ pub struct LarochellSeatParser;
 /// # Returns
 /// A map of category id -> category name (e.g. "Pelouse", "Tribune Or"); empty when absent
 fn extract_category_names(document: &Html) -> HashMap<String, String> {
-    let settings_json = match document.select(&SETTINGS).next() {
-        Some(script) => script.text().collect::<String>(),
-        None => return HashMap::new(),
+    let Some(settings_json) = settings_text(document) else {
+        return HashMap::new();
     };
     let settings: json::PageSettings = match serde_json::from_str(&settings_json) {
         Ok(s) => s,
@@ -92,6 +91,21 @@ fn extract_category_names(document: &Html) -> HashMap<String, String> {
         .resale
         .map(|r| r.attributes.into_iter().map(|(k, v)| (k, v.name)).collect())
         .unwrap_or_default()
+}
+
+/// Borrow the common single text node; preserve split scripts verbatim.
+pub(crate) fn settings_text(document: &Html) -> Option<std::borrow::Cow<'_, str>> {
+    let script = document.select(&SETTINGS).next()?;
+    let mut nodes = script.text();
+    let first = nodes.next()?;
+    if let Some(second) = nodes.next() {
+        let mut joined = String::from(first);
+        joined.push_str(second);
+        joined.extend(nodes);
+        Some(joined.into())
+    } else {
+        Some(first.into())
+    }
 }
 
 /// Parses the provided HTML content to extract seat information for a given encounter related to Stade Rochelais.
@@ -255,6 +269,15 @@ impl ParseSeat for LarochellSeatParser {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_borrow_the_script_contents() {
+        let doc =
+            Html::parse_document("<script data-drupal-selector='drupal-settings-json'>{}</script>");
+        assert!(matches!(
+            settings_text(&doc),
+            Some(std::borrow::Cow::Borrowed("{}"))
+        ));
+    }
     use super::*;
     use crate::core::club::ClubType;
     use crate::fixture::gz_html;
