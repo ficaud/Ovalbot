@@ -840,29 +840,41 @@ pub async fn record_offers(
         return Ok(fresh);
     }
     let mut tx = pool.begin().await?;
-    for seat in seats {
-        let key = sqlx::query_as::<_, (i64, String)>(
-            "INSERT INTO ticket_offers (match_id, title, date, pack_id, ticket_id, first_seen_at) \
-             VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(match_id, pack_id, ticket_id) DO NOTHING \
-             RETURNING pack_id, ticket_id",
-        )
-        .bind(match_id)
-        .bind(title)
-        .bind(date)
-        .bind(seat.id.pack_id as i64)
-        .bind(&seat.id.ticket_id)
-        .bind(&now)
-        .fetch_optional(&mut *tx)
-        .await?
-        .map(|(pack_id, ticket_id)| OfferKey {
+    // 600 parameters stay below even SQLite's historical limit of 999.
+    for batch in seats.chunks(100) {
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "INSERT INTO ticket_offers (match_id, title, date, pack_id, ticket_id, first_seen_at) ",
+        );
+        query.push_values(batch, |mut row, seat| {
+            row.push_bind(match_id)
+                .push_bind(title)
+                .push_bind(date)
+                .push_bind(seat.id.pack_id as i64)
+                .push_bind(&seat.id.ticket_id)
+                .push_bind(&now);
+        });
+        query.push(
+            " ON CONFLICT(match_id, pack_id, ticket_id) DO NOTHING RETURNING pack_id, ticket_id",
+        );
+        let mut inserted = query
+            .build_query_as::<(i64, String)>()
+            .fetch_all(&mut *tx)
+            .await?;
+        // RETURNING has no ordering guarantee. Preserve the first appearance
+        // of each new key, even if a capture repeats a ticket.
+        if inserted.len() > 1 {
+            let mut order = std::collections::HashMap::with_capacity(batch.len());
+            for (index, seat) in batch.iter().enumerate() {
+                order
+                    .entry((seat.id.pack_id, seat.id.ticket_id.as_str()))
+                    .or_insert(index);
+            }
+            inserted.sort_unstable_by_key(|(pack, ticket)| order[&(*pack as u64, ticket.as_str())]);
+        }
+        fresh.extend(inserted.into_iter().map(|(pack_id, ticket_id)| OfferKey {
             pack_id: pack_id as u64,
             ticket_id,
-        });
-        // Rows that hit the conflict clause are neither inserted nor returned.
-        if let Some(key) = key {
-            fresh.push(key);
-        }
+        }));
     }
     tx.commit().await?;
     if !fresh.is_empty() {

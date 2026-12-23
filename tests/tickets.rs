@@ -268,6 +268,39 @@ async fn check_constraint_rejects_incoherent_rows(pool: SqlitePool) {
 
 // ============================== PENDING REQUESTERS (BOT) ==============================
 
+/// Failure after the first batch rolls back all batches, including duplicates.
+#[sqlx::test]
+async fn offer_batches_preserve_first_seen_order_and_atomicity(pool: SqlitePool) {
+    let mut seats: Vec<_> = (0..205).map(|i| resale_seat(7, &i.to_string())).collect();
+    seats.insert(3, resale_seat(7, "1"));
+    seats.push(resale_seat(7, "0"));
+    sqlx::query(
+        "CREATE TRIGGER late_error BEFORE INSERT ON ticket_offers
+        WHEN NEW.ticket_id = '204' BEGIN SELECT RAISE(ABORT, 'fail'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(record_offers(&pool, 1, "match", "date", &seats)
+        .await
+        .is_err());
+    sqlx::query("DROP TRIGGER late_error")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let fresh = record_offers(&pool, 1, "match", "date", &seats)
+        .await
+        .unwrap();
+    assert_eq!(fresh.len(), 205);
+    for (i, key) in fresh.iter().enumerate() {
+        assert_eq!(key.ticket_id, i.to_string());
+    }
+    assert!(record_offers(&pool, 1, "match", "date", &seats)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 /// A failed wave must leave both tickets fresh on the next scan.
 #[sqlx::test]
 async fn record_offers_rolls_back_partial_waves(pool: SqlitePool) {
