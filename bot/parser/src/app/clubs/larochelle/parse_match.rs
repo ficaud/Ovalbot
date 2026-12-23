@@ -10,6 +10,15 @@ use crate::{
 };
 use scraper::{Html, Selector};
 use std::collections::HashSet;
+use std::sync::LazyLock;
+
+/// Compile the five fixed card selectors once for all discovery passes.
+static CARDS: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("li.cards-grid__item").unwrap());
+static TITLE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("h3.title").unwrap());
+static DATE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("span.date").unwrap());
+static LINK: LazyLock<Selector> = LazyLock::new(|| Selector::parse("a.btn-resale").unwrap());
+static BADGE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("span.badge-event").unwrap());
 
 /// The `LarochellMatchParser` struct implements the `ParseMatch` trait, providing functionality to parse match information from HTML content specific to Stade Rochelais.
 pub struct LarochellMatchParser;
@@ -26,32 +35,25 @@ pub fn parse_match(html: &str) -> Vec<Encounter> {
     // Parse the HTML content using the scraper crate to create a document object
     let document = Html::parse_document(html);
 
-    // Define CSS selectors for the relevant HTML elements containing match information
-    let meeting_selector = Selector::parse("li.cards-grid__item").unwrap();
-    let title_selector = Selector::parse("h3.title").unwrap();
-    let date_selector = Selector::parse("span.date").unwrap();
-    let link_selector = Selector::parse("a.btn-resale").unwrap();
-    let badge_selector = Selector::parse("span.badge-event").unwrap();
-
     // Use a HashSet to track seen matches and filter out duplicates based on title and date
     let mut encounters = Vec::new();
 
     // Iterate over each meeting element found in the document and extract the title, date, and resale link for each match
-    for meeting in document.select(&meeting_selector) {
+    for meeting in document.select(&CARDS) {
         let title = meeting
-            .select(&title_selector)
+            .select(&TITLE)
             .next()
             .map(|el| el.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
 
         let date = meeting
-            .select(&date_selector)
+            .select(&DATE)
             .next()
             .map(|el| el.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
 
         let badge = meeting
-            .select(&badge_selector)
+            .select(&BADGE)
             .next()
             .map(|el| el.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
@@ -63,7 +65,7 @@ pub fn parse_match(html: &str) -> Vec<Encounter> {
             let nature =
                 MatchNature::from_badge(&badge).unwrap_or_else(|| MatchNature::from_title(&title));
             let resale_link = meeting
-                .select(&link_selector)
+                .select(&LINK)
                 .next()
                 .and_then(|el| el.value().attr("href"))
                 .map(|href| {
@@ -99,8 +101,6 @@ impl ParseMatch for LarochellMatchParser {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
-
     use super::*;
     use crate::fixture::gz_html;
 

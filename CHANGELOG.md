@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- Reuse anonymous scanner connections, request gzip, limit decoded pages to
+  16 MiB and log transfer and parsing times separately at debug level.
 - Reuse seat selectors, decode simple ticket labels directly, and prepare
   sorted resale packs once per wave for Single, Duo and Group requests.
 

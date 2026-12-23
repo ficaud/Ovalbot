@@ -62,3 +62,42 @@ utilise la moyenne de 1 000 appels par mesure. Les autres cas utilisent un appel
 - Hors mesure : requêtes SQL, exclusion des packs déjà réclamés, journalisation
   externe, réseau et panier. Ces chiffres ne prédisent pas le délai de réservation
   sur le serveur de production.
+
+## Réseau et parsing
+
+Le client anonyme de la boucle garde les connexions et les caches DNS et TLS
+de curl. Seules les options de requête sont réinitialisées. Aucun cache de
+contenu : chaque passage relit les pages dans le même ordre. Aucun partage avec
+les sessions de panier. Une réponse qui dépasse 16 Mio après décompression
+est traitée comme une erreur de récupération.
+
+```sh
+NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 cargo run --release --locked -p parser --example scan_bench
+```
+
+Le banc reproduit le GET de `b270696` et compare le nouveau client avec le
+même parser pour isoler le transport. Un serveur HTTP/1.1 local rejoue 100
+cycles consécutifs, chacun composé de l'accueil (31 cartes), de la revente
+rugby et de la revente basket (3 places chacune). Les réponses sont préparées
+avant la mesure. On vérifie les nombres de cartes, de places et de connexions.
+Temps en **ms par cycle**, ouverture initiale comprise dans la série.
+
+| Comportement du serveur | Connexions avant → après | p50 avant → après | p95 avant → après |
+|---|---:|---:|---:|
+| Persistant, HTML brut | 300 → 1 | 2,274 → 2,247 | 2,456 → 2,325 |
+| Persistant, gzip disponible | 300 → 1 | 2,288 → 2,493 | 2,381 → 2,590 |
+| Fermeture après chaque page, gzip | 300 → 300 | 2,268 → 2,519 | 2,424 → 2,608 |
+| Fermeture après chaque cycle, gzip, délai simulé | 300 → 100 | 42,046 → 16,763 | 45,249 → 17,652 |
+| Persistant, gzip, délai simulé | 300 → 1 | 41,739 → 2,480 | 44,249 → 4,133 |
+
+Avec gzip sur connexion persistante, les réponses HTTP passent de 244 108
+à 43 286 octets par cycle (−82,3 %, en-têtes inclus). Sur la boucle locale
+sans délai, la décompression coûte environ 0,2 ms de plus par cycle.
+
+Le délai simulé est une pause de 10 ms demandée au serveur à chaque nouvelle
+connexion. L'ordonnanceur peut la prolonger. Dans le dernier scénario, le
+premier cycle optimisé prend 19,707 ms, puis les cycles réutilisent la connexion.
+Une vraie billetterie peut fermer la connexion entre deux scans espacés de
+60 secondes. Ce banc ne mesure ni son comportement, ni le DNS, ni TLS, ni les
+attentes réseau réelles. Vérifier `scan GET` et `scan parse` avec `parser=debug`
+pour connaître les gains sur l'hôte de déploiement.

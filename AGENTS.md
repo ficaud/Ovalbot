@@ -4,6 +4,13 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-23 — Connexions du scanner et compression
+
+Sur `experiment/rust-optimized`, le scanner réutilise son client curl anonyme
+et demande gzip. Plafond de 16 Mio décodés. Tests de connexion persistante,
+redirection, file d'attente et reprise après dépassement : 489 tests réussis,
+un ignoré. Banc local `scan_bench` documenté dans `doc/BENCHMARK_RUST.md`.
+
 ### 2026-12-23 — Refonte Rust du parser et du matching
 
 Branche `experiment/rust-optimized`. Sélecteurs partagés et lecture directe

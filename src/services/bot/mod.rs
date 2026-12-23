@@ -37,7 +37,7 @@ use parser::core::encounter::Encounter;
 use parser::core::seat::Seat;
 use parser::interface::club_manager;
 use parser::interface::ScanError;
-use scanner::app::scan::{discover, fetch_seats};
+use scanner::app::scan::Scanner;
 
 use crate::services::bot::resale::{ScanStatus, ScanTarget};
 use crate::services::channels::alerts::{SeatAlert, SeatBrief};
@@ -68,6 +68,7 @@ pub fn spawn(state: AppState) {
     );
     tokio::spawn(async move {
         let alerts = Dispatch::start(&state);
+        let scanner = Scanner::default();
         let mut interval = tokio::time::interval(Duration::from_secs(poll_secs));
         // Last successful home discovery, to pace the next one. Empty at
         // startup so the first tick discovers immediately (cold start).
@@ -88,13 +89,13 @@ pub fn spawn(state: AppState) {
                 None => {}
             }
             in_quiet = Some(quiet_now);
-            discover_home(&state, &club, home_secs, &mut last_refresh).await;
+            discover_home(&state, &scanner, &club, home_secs, &mut last_refresh).await;
             expire_finished_requests(&state).await;
             if let Err(e) = tickets::expire_unpaid(&state.pool).await {
                 tracing::warn!("failed to expire unpaid reservations: {e}");
                 continue;
             }
-            poll_links(&state, quiet_now, &alerts).await;
+            poll_links(&state, &scanner, quiet_now, &alerts).await;
         }
     });
 }
@@ -168,10 +169,12 @@ fn scan_interval(seconds: u64) -> u64 {
 /// # Arguments
 /// * `state` - shared app dependencies (pool + calendar snapshot)
 /// * `club` - the club to discover
+/// * `scanner` - anonymous transport shared with resale polling
 /// * `home_secs` - the discovery cadence
 /// * `last_refresh` - pacing state, updated on the first success
 async fn discover_home(
     state: &AppState,
+    scanner: &Scanner,
     club: &parser::core::club::Club,
     home_secs: u64,
     last_refresh: &mut Option<Instant>,
@@ -181,7 +184,7 @@ async fn discover_home(
         return;
     }
 
-    match discover(club.clone()).await {
+    match scanner.discover(club.clone()).await {
         Ok(encounters) => {
             // Resolve every encounter against the calendar snapshot: it is
             // populated by the first sync, started before this loop.
@@ -249,7 +252,7 @@ fn resolve_encounters(encounters: &[Encounter], events: &[calendar::Event]) -> V
 ///
 /// Fetch/dB failures warn and continue — one broken link cannot skip the
 /// others.
-async fn poll_links(state: &AppState, is_quiet_hours: bool, alerts: &Dispatch) {
+async fn poll_links(state: &AppState, scanner: &Scanner, is_quiet_hours: bool, alerts: &Dispatch) {
     let targets = match resale::links_to_scan(&state.pool).await {
         Ok(targets) => targets,
         Err(e) => {
@@ -262,7 +265,7 @@ async fn poll_links(state: &AppState, is_quiet_hours: bool, alerts: &Dispatch) {
         return;
     }
     for target in &targets {
-        poll_one(state, target, is_quiet_hours, alerts).await;
+        poll_one(state, scanner, target, is_quiet_hours, alerts).await;
     }
 }
 
@@ -270,7 +273,13 @@ async fn poll_links(state: &AppState, is_quiet_hours: bool, alerts: &Dispatch) {
 /// the seat fetch, the durable recording, the purchase phase and finally the
 /// (best-effort) alert. Purchase comes before alerting so a slow notification
 /// channel cannot cost the resale window.
-async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool, alerts: &Dispatch) {
+async fn poll_one(
+    state: &AppState,
+    scanner: &Scanner,
+    target: &ScanTarget,
+    is_quiet_hours: bool,
+    alerts: &Dispatch,
+) {
     let poll_started = Instant::now();
     let encounter = target.to_encounter();
 
@@ -290,7 +299,7 @@ async fn poll_one(state: &AppState, target: &ScanTarget, is_quiet_hours: bool, a
         return;
     }
 
-    let seats = match fetch_seats(encounter.clone()).await {
+    let seats = match scanner.fetch_seats(encounter).await {
         Ok(seats) => seats,
         Err(ScanError::WaitingQueue) => {
             mark_and_continue(state, target, ScanStatus::Queue).await;

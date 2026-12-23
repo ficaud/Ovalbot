@@ -80,8 +80,7 @@ pub fn get_home_encounters(club: Club) -> Result<Vec<Encounter>, ScanError> {
     get_matches(&club, &client)
 }
 
-/// Internal fetch of the home page through the client — testable part of
-/// [`get_home_encounters`].
+/// Discover cards through the scan loop's reusable client.
 ///
 /// # Arguments
 /// * `club` - The club to fetch matches for
@@ -91,7 +90,7 @@ pub fn get_home_encounters(club: Club) -> Result<Vec<Encounter>, ScanError> {
 /// # Errors
 /// [`ScanError::WaitingQueue`] when the shop served its waiting-queue page,
 /// [`ScanError::Fetch`] on any other fetch failure
-fn get_matches(club: &Club, client: &impl FetchHtml) -> Result<Vec<Encounter>, ScanError> {
+pub fn get_matches(club: &Club, client: &impl FetchHtml) -> Result<Vec<Encounter>, ScanError> {
     // SR only: the Stade Rochelais match-list parser is the only implementation.
     let parser: &dyn ParseMatch = &LarochellMatchParser;
 
@@ -106,7 +105,14 @@ fn get_matches(club: &Club, client: &impl FetchHtml) -> Result<Vec<Encounter>, S
     }
 
     // Step 2: parse the HTML content to find matches (encounters) information.
-    Ok(parser.parse_match(&page.body))
+    let started = std::time::Instant::now();
+    let encounters = parser.parse_match(&page.body);
+    log::debug!(
+        "scan parse: home cards={} elapsed={:?}",
+        encounters.len(),
+        started.elapsed()
+    );
+    Ok(encounters)
 }
 
 // ============================== SEAT POLLING ==============================
@@ -127,28 +133,35 @@ pub fn get_seats_for_encounter(encounter: Encounter) -> Result<Vec<Seat>, ScanEr
         return Ok(Vec::new());
     }
 
-    // One client serves all the links polled during the same pass (direct
-    // connections — the proxy pool was removed with the batch scan).
     let client = WebClient::new();
     get_seats_with(&client, encounter)
 }
 
-/// Internal seat poll through the client — testable part of
-/// [`get_seats_for_encounters`](get_seats_for_encounter).
+/// Poll one resale link through the scan loop's reusable client.
 ///
 /// # Errors
 /// [`ScanError::WaitingQueue`] when the shop served its waiting-queue page,
 /// [`ScanError::Fetch`] on any other fetch failure
-fn get_seats_with(client: &impl FetchHtml, encounter: Encounter) -> Result<Vec<Seat>, ScanError> {
-    let Some(link) = encounter.resale_link.clone() else {
+pub fn get_seats_with(
+    client: &impl FetchHtml,
+    encounter: Encounter,
+) -> Result<Vec<Seat>, ScanError> {
+    let Some(link) = encounter.resale_link.as_deref() else {
         return Ok(Vec::new());
     };
 
-    let page = client.get_html_tracked(&link).map_err(ScanError::Fetch)?;
+    let page = client.get_html_tracked(link).map_err(ScanError::Fetch)?;
     if is_waiting_queue(&page.final_url, &page.body) {
         return Err(ScanError::WaitingQueue);
     }
-    Ok(get_seats(&page.body, encounter))
+    let started = std::time::Instant::now();
+    let seats = get_seats(&page.body, encounter);
+    log::debug!(
+        "scan parse: resale seats={} elapsed={:?}",
+        seats.len(),
+        started.elapsed()
+    );
+    Ok(seats)
 }
 
 /// Internal function to parse the seat list of a resale page HTML.

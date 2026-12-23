@@ -171,6 +171,19 @@ the chat first, with posting rights. Every alert the admin is subscribed to —
 resale seats, match scheduling and cart notifications — is then mirrored once to
 the channel by **that bot**See `.env.example` for a ready-to-copy template.
 
+### Measure scanner traffic
+
+Discovery and direct resale polls share an anonymous curl client. Connections
+can be reused while the server keeps them open. The scanner requests gzip
+when libcurl supports it and rejects decoded pages larger than 16 MiB.
+It always requests the page again; checkout sessions stay isolated.
+
+With `RUST_LOG=ovalbot=info,parser=debug`, `scan GET` reports HTTP status,
+new connections, time to first byte (`ttfb`), total transfer time and downloaded
+vs decoded bytes. A successful direct GET with `new_connections=Some(0)`
+used an existing connection. `scan parse` reports parsing time separately.
+See [the local network benchmark](doc/BENCHMARK_RUST.md#réseau-et-parsing).
+
 ### Diagnose a checkout failure (dump mode)
 
 How to run the bot with debug:
