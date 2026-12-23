@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- Reuse seat selectors, decode simple ticket labels directly, and prepare
+  sorted resale packs once per wave for Single, Duo and Group requests.
+
 ### Fixed
 
 - Persist private cart alerts with reservations and retry outstanding channels

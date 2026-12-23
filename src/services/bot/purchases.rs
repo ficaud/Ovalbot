@@ -48,7 +48,7 @@
 //! info (what was planned) — the diagnostic trail for a run that bought
 //! nothing must be readable straight off `RUST_LOG=ovalbot=debug`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use parser::core::seat::Seat;
 use sqlx::SqlitePool;
@@ -168,16 +168,14 @@ pub async fn plan_checkouts_with_fresh(
     }
 
     // All seats that are available
-    let mut available: Vec<&Seat> = seats
+    let available = seats
         .iter()
-        .filter(|seat| !claimed_packs.contains(&seat.id.pack_id))
-        .collect();
-    // Implement an hash of the fresh seats
-    let fresh_keys: HashSet<(u64, String)> = fresh
+        .filter(|seat| !claimed_packs.contains(&seat.id.pack_id));
+    let fresh_keys = fresh
         .iter()
-        .map(|key| (key.pack_id, key.ticket_id.clone()))
+        .map(|key| (key.pack_id, key.ticket_id.as_str()))
         .collect();
-    sort_available(&mut available, &fresh_keys);
+    let mut available = Pool::new(available, &fresh_keys);
     // initiate the plan checkout
     let mut plans = Vec::new();
 
@@ -188,7 +186,7 @@ pub async fn plan_checkouts_with_fresh(
                 (taken, reason, TicketKind::Single)
             }
             TicketKind::Duo => {
-                let (taken, reason) = plan_duo(match_id, &candidate, &mut available, &fresh_keys);
+                let (taken, reason) = plan_duo(match_id, &candidate, &mut available);
                 (taken, reason, TicketKind::Duo)
             }
             TicketKind::Group => {
@@ -278,28 +276,19 @@ fn progress_suffix(candidate: &PurchaseCandidate) -> String {
 
 // ============================== PLANNERS ==============================
 
-/// Orders the availability pool the matcher scans: seats from the current wave
-/// first (they are the ones still likely on sale), then by price, then by
-/// ticket id — a deterministic order, since the parser yields seats from a
-/// hash map and listing order used to be arbitrary.
-///
-/// # Arguments
-/// * `available` - The unclaimed seats of the listing
-/// * `fresh` - The seats inserted by the current wave
-fn sort_available(available: &mut [&Seat], fresh: &HashSet<(u64, String)>) {
-    available.sort_by(|left, right| {
-        let left_fresh = fresh.contains(&(left.id.pack_id, left.id.ticket_id.clone()));
-        let right_fresh = fresh.contains(&(right.id.pack_id, right.id.ticket_id.clone()));
-        right_fresh
-            .cmp(&left_fresh)
-            .then_with(|| {
-                let left_price = parse_price_cents(&left.price).unwrap_or(u32::MAX);
-                let right_price = parse_price_cents(&right.price).unwrap_or(u32::MAX);
-                left_price.cmp(&right_price)
-            })
-            .then_with(|| left.id.ticket_id.cmp(&right.id.ticket_id))
-            .then_with(|| left.id.pack_id.cmp(&right.id.pack_id))
-    });
+/// Immutable listing data shared by all requests in this wave.
+struct Offer<'a> {
+    seat: &'a Seat,
+    fresh: bool,
+    cents: Option<u32>,
+}
+
+/// Duo eligibility in diagnostic priority order.
+enum Pair {
+    WrongSize,
+    Stale,
+    Separated,
+    Adjacent,
 }
 
 /// One resale pack inside the availability pool: the atomic purchase unit.
@@ -308,29 +297,88 @@ struct PackRef {
     pack_id: u64,
     /// Indices into the pool, in listing order.
     indices: Vec<usize>,
+    pair: Pair,
+    pelouse: bool,
+    cheapest: Option<u32>,
 }
 
-/// Groups the availability pool into its atomic packs, in first-seen order.
-///
-/// # Arguments
-/// * `available` — the unclaimed seats of the listing
-/// # Returns
-/// One [`PackRef`] per pack, its indices in listing order
-fn packs_of(available: &[&Seat]) -> Vec<PackRef> {
-    let mut packs: Vec<PackRef> = Vec::new();
-    for (index, seat) in available.iter().enumerate() {
-        match packs
-            .iter_mut()
-            .find(|pack| pack.pack_id == seat.id.pack_id)
-        {
-            Some(pack) => pack.indices.push(index),
-            None => packs.push(PackRef {
-                pack_id: seat.id.pack_id,
-                indices: vec![index],
-            }),
+/// Only packs are removed; indices into the original sorted listing stay valid.
+struct Pool<'a> {
+    offers: Vec<Offer<'a>>,
+    packs: Vec<PackRef>,
+    cheapest: Option<u32>,
+}
+
+impl<'a> Pool<'a> {
+    /// Rank tickets once, then group them by first appearance, even when
+    /// different prices or freshness split a pack across the listing.
+    fn new(seats: impl IntoIterator<Item = &'a Seat>, fresh: &HashSet<(u64, &str)>) -> Self {
+        let mut offers: Vec<_> = seats
+            .into_iter()
+            .map(|seat| Offer {
+                seat,
+                fresh: fresh.contains(&(seat.id.pack_id, seat.id.ticket_id.as_str())),
+                cents: parse_price_cents(&seat.price),
+            })
+            .collect();
+        offers.sort_by_key(|o| {
+            (
+                !o.fresh,
+                o.cents.unwrap_or(u32::MAX),
+                o.seat.id.ticket_id.as_str(),
+                o.seat.id.pack_id,
+            )
+        });
+        let mut packs = Vec::new();
+        let mut positions = HashMap::new();
+        for (i, offer) in offers.iter().enumerate() {
+            let pack_id = offer.seat.id.pack_id;
+            let pos = *positions.entry(pack_id).or_insert_with(|| {
+                packs.push(PackRef {
+                    pack_id,
+                    indices: Vec::new(),
+                    pair: Pair::WrongSize,
+                    pelouse: true,
+                    cheapest: None,
+                });
+                packs.len() - 1
+            });
+            let pack = &mut packs[pos];
+            pack.indices.push(i);
+            pack.pelouse &= is_pelouse(offer.cents);
+            if let Some(price) = offer.cents {
+                pack.cheapest = Some(pack.cheapest.unwrap_or(price).min(price));
+            }
+        }
+        for pack in &mut packs {
+            if let [a, b] = pack.indices.as_slice() {
+                let (left, right) = (&offers[*a], &offers[*b]);
+                pack.pair = if !left.fresh || !right.fresh {
+                    Pair::Stale
+                } else if !is_duo_pair(left.seat, right.seat) {
+                    Pair::Separated
+                } else {
+                    Pair::Adjacent
+                };
+            }
+        }
+        let cheapest = packs.iter().filter_map(|p| p.cheapest).min();
+        Self {
+            offers,
+            packs,
+            cheapest,
         }
     }
-    packs
+
+    /// Evict whole packs by their first ticket. Keep the caller's ticket order.
+    fn take(&mut self, indices: Vec<usize>) -> Vec<Seat> {
+        self.packs.retain(|p| !indices.contains(&p.indices[0]));
+        self.cheapest = self.packs.iter().filter_map(|p| p.cheapest).min();
+        indices
+            .into_iter()
+            .map(|i| self.offers[i].seat.clone())
+            .collect()
+    }
 }
 
 /// Serves a `single` request: whole packs whose every ticket is within the
@@ -340,7 +388,7 @@ fn packs_of(available: &[&Seat]) -> Vec<PackRef> {
 fn plan_single(
     match_id: i64,
     candidate: &PurchaseCandidate,
-    available: &mut Vec<&Seat>,
+    available: &mut Pool<'_>,
 ) -> (Option<Vec<Seat>>, String) {
     let quantity = candidate.quantity.map(u32::from).unwrap_or(0);
     let Some(max) = candidate.max_price_cents else {
@@ -366,14 +414,12 @@ fn plan_single(
         return (None, "no shop credentials stored".to_string());
     }
 
-    // Whole packs only, capped at the remaining quota; then evict the picks
-    // from the shared pool (descending, so indices stay valid). `remove` keeps
-    // the pool ordered for the next request.
+    // Preserve descending ticket order when returning Single and Group plans.
     let quota = remaining as usize;
     let mut take: Vec<usize> = Vec::new();
     let mut above_max_packs = 0u32;
     let mut oversized_packs = 0u32;
-    for pack in packs_of(available) {
+    for pack in &available.packs {
         if take.len() >= quota {
             break;
         }
@@ -383,7 +429,7 @@ fn plan_single(
         }
         let mut eligible = true;
         for &index in &pack.indices {
-            match parse_price_cents(&available[index].price) {
+            match available.offers[index].cents {
                 Some(cents) if cents <= max => {}
                 Some(_) => {
                     eligible = false;
@@ -396,7 +442,7 @@ fn plan_single(
                         user_id = candidate.user_id,
                         match_id,
                         pack_id = pack.pack_id,
-                        price = %available[index].price,
+                        price = %available.offers[index].seat.price,
                         "purchase matching: seat price not parsable, pack skipped"
                     );
                     break;
@@ -408,11 +454,7 @@ fn plan_single(
         }
     }
     if take.is_empty() {
-        let cheapest = available
-            .iter()
-            .filter_map(|s| parse_price_cents(&s.price))
-            .min()
-            .unwrap_or(max);
+        let cheapest = available.cheapest.unwrap_or(max);
         return (
             None,
             format!(
@@ -428,14 +470,7 @@ fn plan_single(
     }
 
     take.sort_unstable_by(|a, b| b.cmp(a));
-    let taken = take
-        .iter()
-        .map(|&index| (*available[index]).clone())
-        .collect();
-    for &index in &take {
-        available.remove(index);
-    }
-    (Some(taken), String::new())
+    (Some(available.take(take)), String::new())
 }
 
 /// Serves a `group` request: packs sold at the **Pelouse rate** only, up to
@@ -446,7 +481,7 @@ fn plan_single(
 fn plan_group(
     match_id: i64,
     candidate: &PurchaseCandidate,
-    available: &mut Vec<&Seat>,
+    available: &mut Pool<'_>,
 ) -> (Option<Vec<Seat>>, String) {
     let places = candidate.places.map(u32::from).unwrap_or(0);
     if places < 2 {
@@ -469,7 +504,7 @@ fn plan_group(
     let mut take: Vec<usize> = Vec::new();
     let mut oversized_packs = 0u32;
     let mut other_price_packs = 0u32;
-    for pack in packs_of(available) {
+    for pack in &available.packs {
         if take.len() >= quota {
             break;
         }
@@ -477,11 +512,7 @@ fn plan_group(
             oversized_packs += 1;
             continue;
         }
-        if pack
-            .indices
-            .iter()
-            .all(|&index| is_pelouse(available[index]))
-        {
+        if pack.pelouse {
             take.extend(pack.indices.iter().copied());
         } else {
             other_price_packs += 1;
@@ -504,14 +535,7 @@ fn plan_group(
     }
 
     take.sort_unstable_by(|a, b| b.cmp(a));
-    let taken = take
-        .iter()
-        .map(|&index| (*available[index]).clone())
-        .collect();
-    for &index in &take {
-        available.remove(index);
-    }
-    (Some(taken), String::new())
+    (Some(available.take(take)), String::new())
 }
 
 /// Serves a `duo` request: exactly one resale pack of two tickets, both from
@@ -525,7 +549,6 @@ fn plan_group(
 ///
 /// # Arguments
 /// * `available` — the unclaimed seats of the listing, in serving order
-/// * `fresh` — the `(pack_id, ticket_id)` pairs inserted by the current wave
 ///
 /// # Returns
 /// The two seats of the chosen pack, or `None` with the skip reason when
@@ -533,8 +556,7 @@ fn plan_group(
 fn plan_duo(
     match_id: i64,
     candidate: &PurchaseCandidate,
-    available: &mut Vec<&Seat>,
-    fresh: &HashSet<(u64, String)>,
+    available: &mut Pool<'_>,
 ) -> (Option<Vec<Seat>>, String) {
     let Some(max) = candidate.max_price_cents.filter(|cents| *cents > 0) else {
         return (None, "malformed duo payload (budget missing)".to_string());
@@ -566,26 +588,26 @@ fn plan_duo(
     let mut above_max_pairs = 0u32;
     let mut pick: Option<Vec<usize>> = None;
 
-    for pack in packs_of(available) {
-        if pack.indices.len() != DUO_SEATS as usize {
-            not_a_pair += 1;
-            continue;
-        }
-        let pair = [available[pack.indices[0]], available[pack.indices[1]]];
-        if !pair
-            .iter()
-            .all(|seat| fresh.contains(&(seat.id.pack_id, seat.id.ticket_id.clone())))
-        {
-            not_fresh += 1;
-            continue;
-        }
-        if !is_duo_pair(pair[0], pair[1]) {
-            not_adjacent += 1;
-            continue;
+    for pack in &available.packs {
+        match pack.pair {
+            Pair::WrongSize => {
+                not_a_pair += 1;
+                continue;
+            }
+            Pair::Stale => {
+                not_fresh += 1;
+                continue;
+            }
+            Pair::Separated => {
+                not_adjacent += 1;
+                continue;
+            }
+            Pair::Adjacent => {}
         }
         let mut eligible = true;
-        for seat in pair {
-            match parse_price_cents(&seat.price) {
+        for &index in &pack.indices {
+            let offer = &available.offers[index];
+            match offer.cents {
                 Some(cents) if cents <= max => {}
                 Some(_) => {
                     eligible = false;
@@ -598,7 +620,7 @@ fn plan_duo(
                         user_id = candidate.user_id,
                         match_id,
                         pack_id = pack.pack_id,
-                        price = %seat.price,
+                        price = %offer.seat.price,
                         "purchase matching: seat price not parsable, duo pack skipped"
                     );
                     break;
@@ -622,11 +644,7 @@ fn plan_duo(
             above_max_pairs,
             format_cents(max)
         );
-        if let Some(cheapest) = available
-            .iter()
-            .filter_map(|seat| parse_price_cents(&seat.price))
-            .min()
-        {
+        if let Some(cheapest) = available.cheapest {
             reason.push_str(&format!(
                 ", cheapest seat on resale {}",
                 format_cents(cheapest)
@@ -635,23 +653,7 @@ fn plan_duo(
         return (None, reason);
     };
 
-    // Get the chosen candidates from what have been previously sorted out
-    // Sort it out descending.
-    //
-    let taken = indices
-        .iter()
-        .map(|&index| (*available[index]).clone())
-        .collect();
-    let mut descending = indices;
-    descending.sort_unstable_by(|a, b| b.cmp(a));
-    // remove all the seats that have been taken in this process (this is done
-    // in the shared availability so that future not operation won't take them
-    // into account).
-    for index in descending {
-        available.remove(index);
-    }
-    // Return taken without reasons
-    (Some(taken), String::new())
+    (Some(available.take(indices)), String::new())
 }
 
 /// Whether two seats of the same pack are adjacent places: same block, same
@@ -852,13 +854,13 @@ const DUO_SEATS: u32 = 2;
 /// price** (`15.00 €`). The category/tribune labels are not used: `category`
 /// is a price category (`CATÉGORIE 8` on the live 2026-11-07 Bayonne page),
 /// and the physical "Tribune PELOUSE" text is not a stable classifier.
-fn is_pelouse(seat: &Seat) -> bool {
-    parse_price_cents(&seat.price) == Some(PELOUSE_PRICE_CENTS)
+fn is_pelouse(cents: Option<u32>) -> bool {
+    cents == Some(PELOUSE_PRICE_CENTS)
 }
 
-/// Renders whole cents as a display price (`4900` → `"49.00 €"`).
-fn format_cents(cents: u32) -> String {
-    format!("{:.2} €", cents as f64 / 100.0)
+/// Render exact cents into a diagnostic without allocating a temporary string.
+fn format_cents(cents: u32) -> impl std::fmt::Display {
+    std::fmt::from_fn(move |f| write!(f, "{}.{:02} €", cents / 100, cents % 100))
 }
 
 // ============================== PRICE PARSING ==============================
@@ -912,6 +914,39 @@ mod tests {
     use super::*;
     use parser::core::seat::{SeatComposition, SeatId, SeatInfo};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Count tickets still assignable after whole-pack eviction.
+    fn remaining(pool: &Pool<'_>) -> usize {
+        pool.packs.iter().map(|p| p.indices.len()).sum()
+    }
+
+    /// Check the cached Pelouse rule against a raw listing price.
+    fn pelouse_seat(seat: &Seat) -> bool {
+        is_pelouse(parse_price_cents(&seat.price))
+    }
+
+    #[test]
+    fn interleaved_pack_updates_the_minimum_and_preserves_ticket_order() {
+        let a = seat_at(1, "a", "15", "N", "A", 2);
+        let b = seat_at(2, "b", "20", "N", "A", 3);
+        let c = seat_at(1, "c", "25", "N", "A", 4);
+        let mut pool = Pool::new([&c, &b, &a], &fresh_of(&[&a, &b, &c]));
+        assert_eq!(pool.cheapest, Some(1500));
+        assert_eq!(pool.packs[0].indices, [0, 2]);
+        assert!(!pool.packs[0].pelouse);
+        let (pair, _) = plan_duo(42, &duo_candidate(2500, true, 0), &mut pool);
+        let pair = pair.unwrap();
+        assert_eq!(
+            [pair[0].id.ticket_id.as_str(), pair[1].id.ticket_id.as_str()],
+            ["a", "c"]
+        );
+        assert_eq!(pool.cheapest, Some(2000));
+        let (_, why) = plan_single(42, &single_candidate(1, 1500, true, 0), &mut pool);
+        assert!(why.contains("cheapest on resale 20.00 €"), "{why}");
+        let (last, _) = plan_single(42, &single_candidate(1, 2000, true, 0), &mut pool);
+        assert_eq!(last.unwrap()[0].id.ticket_id, "b");
+        assert_eq!(pool.cheapest, None);
+    }
 
     /// Monotonic pack ids so each [`seat`] call mints its own 1-ticket pack.
     static NEXT_PACK: AtomicU64 = AtomicU64::new(1);
@@ -972,10 +1007,10 @@ mod tests {
     }
 
     /// The `(pack_id, ticket_id)` freshness set of a wave.
-    fn fresh_of(seats: &[&Seat]) -> HashSet<(u64, String)> {
+    fn fresh_of<'a>(seats: &[&'a Seat]) -> HashSet<(u64, &'a str)> {
         seats
             .iter()
-            .map(|seat| (seat.id.pack_id, seat.id.ticket_id.clone()))
+            .map(|seat| (seat.id.pack_id, seat.id.ticket_id.as_str()))
             .collect()
     }
 
@@ -1033,17 +1068,15 @@ mod tests {
         let old_cheap = seat("39.00", "CATÉGORIE 3");
         let fresh_pricey = seat("49.00", "CATÉGORIE 3");
         let fresh_cheap = seat("45.00", "CATÉGORIE 3");
-        let mut available = vec![&old_cheap, &fresh_pricey, &fresh_cheap];
-        let fresh: HashSet<(u64, String)> = [&fresh_pricey, &fresh_cheap]
-            .iter()
-            .map(|seat| (seat.id.pack_id, seat.id.ticket_id.clone()))
-            .collect();
+        let available = vec![&old_cheap, &fresh_pricey, &fresh_cheap];
+        let fresh = fresh_of(&[&fresh_pricey, &fresh_cheap]);
 
-        sort_available(&mut available, &fresh);
+        let available = Pool::new(available, &fresh);
 
         let ids: Vec<&str> = available
+            .offers
             .iter()
-            .map(|seat| seat.id.ticket_id.as_str())
+            .map(|offer| offer.seat.id.ticket_id.as_str())
             .collect();
         assert_eq!(
             ids,
@@ -1061,14 +1094,14 @@ mod tests {
     fn sort_available_is_deterministic() {
         let cheap = seat("40.00", "CATÉGORIE 3");
         let pricey = seat("49.00", "CATÉGORIE 3");
-        let mut forward = vec![&cheap, &pricey];
-        let mut backward = vec![&pricey, &cheap];
+        let forward = vec![&cheap, &pricey];
+        let backward = vec![&pricey, &cheap];
 
-        sort_available(&mut forward, &HashSet::new());
-        sort_available(&mut backward, &HashSet::new());
+        let forward = Pool::new(forward, &HashSet::new());
+        let backward = Pool::new(backward, &HashSet::new());
 
-        assert_eq!(forward[0].id.ticket_id, cheap.id.ticket_id);
-        assert_eq!(backward[0].id.ticket_id, cheap.id.ticket_id);
+        assert_eq!(forward.offers[0].seat.id.ticket_id, cheap.id.ticket_id);
+        assert_eq!(backward.offers[0].seat.id.ticket_id, cheap.id.ticket_id);
     }
 
     // Common integer / decimal price shapes all land on the expected cents.
@@ -1109,20 +1142,21 @@ mod tests {
     #[test]
     fn pelouse_detection_is_price_based() {
         // The live 2026-11-07 shape: physically PELOUSE, labelled CATÉGORIE 8.
-        assert!(is_pelouse(&seat("15.00", "CATÉGORIE 8")));
-        assert!(is_pelouse(&seat("15", "PELOUSE")));
-        assert!(is_pelouse(&seat("15,00", "")));
-        assert!(!is_pelouse(&seat("14.99", "PELOUSE")));
-        assert!(!is_pelouse(&seat("16.00", "PELOUSE")));
-        assert!(!is_pelouse(&seat("33.00", "PELOUSE")));
-        assert!(!is_pelouse(&seat("", "PELOUSE")));
+        assert!(pelouse_seat(&seat("15.00", "CATÉGORIE 8")));
+        assert!(pelouse_seat(&seat("15", "PELOUSE")));
+        assert!(pelouse_seat(&seat("15,00", "")));
+        assert!(!pelouse_seat(&seat("14.99", "PELOUSE")));
+        assert!(!pelouse_seat(&seat("16.00", "PELOUSE")));
+        assert!(!pelouse_seat(&seat("33.00", "PELOUSE")));
+        assert!(!pelouse_seat(&seat("", "PELOUSE")));
     }
 
     // The log price renderer keeps two decimals.
     #[test]
     fn format_cents_renders_two_decimals() {
-        assert_eq!(format_cents(4900), "49.00 €");
-        assert_eq!(format_cents(124_050), "1240.50 €");
+        assert_eq!(format_cents(4900).to_string(), "49.00 €");
+        assert_eq!(format_cents(124_050).to_string(), "1240.50 €");
+        assert_eq!(format_cents(u32::MAX).to_string(), "42949672.95 €");
     }
 
     // A single request takes what's available, capped at the remaining quota.
@@ -1130,13 +1164,13 @@ mod tests {
     fn plan_single_caps_at_the_remaining_quota() {
         let s1 = seat("40.00", "CATÉGORIE 3");
         let s2 = seat("45.00", "CATÉGORIE 2");
-        let mut available = vec![&s1, &s2];
+        let mut available = Pool::new([&s1, &s2], &HashSet::new());
 
         // Quota 4, already claimed 3 → only 1 more seat is taken.
         let (taken, reason) = plan_single(42, &single_candidate(4, 5000, true, 3), &mut available);
         assert!(reason.is_empty(), "{reason}");
         assert_eq!(taken.unwrap().len(), 1);
-        assert_eq!(available.len(), 1);
+        assert_eq!(remaining(&available), 1);
 
         // The fully-claimed variant refuses instead.
         let (taken, reason) = plan_single(42, &single_candidate(4, 5000, true, 4), &mut available);
@@ -1152,7 +1186,7 @@ mod tests {
 
         // One pelouse (live CATÉGORIE 8 label) for a 4-place request → 1 planned.
         let only = seat("15.00", "CATÉGORIE 8");
-        let mut one_pelouse = vec![&only];
+        let mut one_pelouse = Pool::new([&only], &HashSet::new());
         let (taken, reason) = plan_group(42, &candidate, &mut one_pelouse);
         assert!(reason.is_empty(), "{reason}");
         assert_eq!(taken.unwrap().len(), 1);
@@ -1161,15 +1195,15 @@ mod tests {
         let pelouse1 = seat("15.00", "CATÉGORIE 8");
         let pelouse2 = seat("15.00", "PELOUSE");
         let cat = seat("45.00", "CATÉGORIE 2");
-        let mut listing = vec![&pelouse1, &cat, &pelouse2];
+        let mut listing = Pool::new([&pelouse1, &cat, &pelouse2], &HashSet::new());
         let (taken, reason) = plan_group(42, &candidate, &mut listing);
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
         assert_eq!(taken.len(), 2);
-        assert!(taken.iter().all(is_pelouse));
+        assert!(taken.iter().all(pelouse_seat));
 
         // Remaining quota respected: 2/4 filled, 1 pelouse left → 1 seat.
-        let mut late = vec![&pelouse1];
+        let mut late = Pool::new([&pelouse1], &HashSet::new());
         let (taken, reason) = plan_group(42, &group_candidate(4, true, 2), &mut late);
         assert!(reason.is_empty(), "{reason}");
         assert_eq!(taken.unwrap().len(), 1);
@@ -1180,14 +1214,14 @@ mod tests {
     fn plan_single_skips_a_pack_larger_than_the_quota() {
         let duo_a = seat_in(900, "a", "40.00", "CATÉGORIE 3");
         let duo_b = seat_in(900, "b", "40.00", "CATÉGORIE 3");
-        let mut available = vec![&duo_a, &duo_b];
+        let mut available = Pool::new([&duo_a, &duo_b], &HashSet::new());
         let (taken, reason) = plan_single(42, &single_candidate(1, 5000, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
             reason.contains("1 pack(s) larger than the remaining 1 seat(s)"),
             "{reason}"
         );
-        assert_eq!(available.len(), 2, "the pack stays on the market");
+        assert_eq!(remaining(&available), 2, "the pack stays on the market");
     }
 
     // When the quota covers the whole pack, every ticket of it is planned at
@@ -1196,13 +1230,13 @@ mod tests {
     fn plan_single_takes_a_whole_pack_within_the_quota() {
         let duo_a = seat_in(901, "a", "40.00", "CATÉGORIE 3");
         let duo_b = seat_in(901, "b", "40.00", "CATÉGORIE 3");
-        let mut available = vec![&duo_a, &duo_b];
+        let mut available = Pool::new([&duo_a, &duo_b], &HashSet::new());
         let (taken, reason) = plan_single(42, &single_candidate(2, 5000, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
         assert_eq!(taken.len(), 2);
         assert!(taken.iter().all(|s| s.id.pack_id == 901));
-        assert!(available.is_empty());
+        assert!(available.packs.is_empty());
     }
 
     // A Pelouse duo is one purchase unit: a 4-place group takes both tickets.
@@ -1210,7 +1244,7 @@ mod tests {
     fn plan_group_takes_a_whole_pelouse_pack() {
         let duo_a = seat_in(902, "a", "15.00", "Pelouse");
         let duo_b = seat_in(902, "b", "15.00", "Pelouse");
-        let mut available = vec![&duo_a, &duo_b];
+        let mut available = Pool::new([&duo_a, &duo_b], &HashSet::new());
         let (taken, reason) = plan_group(42, &group_candidate(4, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
@@ -1226,7 +1260,7 @@ mod tests {
             seat_in(903, "b", "15.00", "Pelouse"),
             seat_in(903, "c", "15.00", "Pelouse"),
         ];
-        let mut available: Vec<&Seat> = trio.iter().collect();
+        let mut available = Pool::new(trio.iter(), &HashSet::new());
         // 3/4 filled: 1 place left, a 3-ticket pack does not fit.
         let (taken, reason) = plan_group(42, &group_candidate(4, true, 3), &mut available);
         assert!(taken.is_none());
@@ -1242,7 +1276,7 @@ mod tests {
     fn plan_group_ignores_a_mixed_pack() {
         let pelouse = seat_in(904, "a", "15.00", "CATÉGORIE 8");
         let cat = seat_in(904, "b", "45.00", "CATÉGORIE 2");
-        let mut available = vec![&pelouse, &cat];
+        let mut available = Pool::new([&pelouse, &cat], &HashSet::new());
         let (taken, reason) = plan_group(42, &group_candidate(4, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
@@ -1256,7 +1290,7 @@ mod tests {
     #[test]
     fn plan_group_ignores_a_pelouse_labelled_pack_at_another_price() {
         let mislabelled = seat("49.00", "PELOUSE");
-        let mut available = vec![&mislabelled];
+        let mut available = Pool::new([&mislabelled], &HashSet::new());
         let (taken, reason) = plan_group(42, &group_candidate(4, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
@@ -1276,15 +1310,15 @@ mod tests {
         let a = seat_at(910, "a", "49.00", "SUD", "I", 19);
         let b = seat_at(910, "b", "49.00", "SUD", "I", 21);
         let fresh = fresh_of(&[&a, &b]);
-        let mut available = vec![&a, &b];
+        let mut available = Pool::new([&a, &b], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
 
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
         assert_eq!(taken.len(), 2);
         assert!(taken.iter().all(|seat| seat.id.pack_id == 910));
-        assert!(available.is_empty());
+        assert!(available.packs.is_empty());
     }
 
     // The even side of the aisle works the same way (2/4).
@@ -1293,9 +1327,9 @@ mod tests {
         let a = seat_at(911, "a", "39.00", "NORD", "U", 2);
         let b = seat_at(911, "b", "39.00", "NORD", "U", 4);
         let fresh = fresh_of(&[&a, &b]);
-        let mut available = vec![&a, &b];
+        let mut available = Pool::new([&a, &b], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
 
         assert!(reason.is_empty(), "{reason}");
         assert_eq!(taken.unwrap().len(), 2);
@@ -1323,16 +1357,16 @@ mod tests {
         let a = seat_at(912, "a", "49.00", "SUD", "I", 19);
         let b = seat_at(912, "b", "49.00", "SUD", "I", 20);
         let fresh = fresh_of(&[&a, &b]);
-        let mut available = vec![&a, &b];
+        let mut available = Pool::new([&a, &b], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
 
         assert!(taken.is_none());
         assert!(
             reason.contains("1 pair(s) with non-adjacent seats"),
             "{reason}"
         );
-        assert_eq!(available.len(), 2, "the pair stays on the market");
+        assert_eq!(remaining(&available), 2, "the pair stays on the market");
     }
 
     // Different rows or blocks are never a duo, whatever the numbers.
@@ -1342,10 +1376,9 @@ mod tests {
             let a = seat_at(913, "a", "49.00", "SUD", "I", 19);
             let b = seat_at(913, "b", "49.00", bloc, row, 21);
             let fresh = fresh_of(&[&a, &b]);
-            let mut available = vec![&a, &b];
+            let mut available = Pool::new([&a, &b], &fresh);
 
-            let (taken, reason) =
-                plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+            let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
 
             assert!(taken.is_none(), "{bloc}/{row} must not be a duo");
             assert!(
@@ -1365,13 +1398,13 @@ mod tests {
             seat_at(915, "c", "49.00", "SUD", "I", 23),
         ];
         let fresh = fresh_of(&[&single, &trio[0], &trio[1], &trio[2]]);
-        let mut available = vec![&single, &trio[0], &trio[1], &trio[2]];
+        let mut available = Pool::new([&single, &trio[0], &trio[1], &trio[2]], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
 
         assert!(taken.is_none());
         assert!(reason.contains("2 pack(s) not a pair"), "{reason}");
-        assert_eq!(available.len(), 4);
+        assert_eq!(remaining(&available), 4);
     }
 
     // Freshness is a hard criterion: both tickets must come from this wave.
@@ -1381,20 +1414,15 @@ mod tests {
         let b = seat_at(916, "b", "49.00", "SUD", "I", 21);
 
         // Nothing fresh: the pair is out of scope.
-        let mut available = vec![&a, &b];
-        let (taken, reason) = plan_duo(
-            42,
-            &duo_candidate(4900, true, 0),
-            &mut available,
-            &HashSet::new(),
-        );
+        let mut available = Pool::new([&a, &b], &HashSet::new());
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(reason.contains("1 pair(s) not fresh"), "{reason}");
 
         // Only one ticket fresh: still refused.
-        let mut available = vec![&a, &b];
         let partial = fresh_of(&[&a]);
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &partial);
+        let mut available = Pool::new([&a, &b], &partial);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(reason.contains("1 pair(s) not fresh"), "{reason}");
     }
@@ -1406,8 +1434,8 @@ mod tests {
         let b = seat_at(917, "b", "59.00", "SUD", "I", 21);
         let fresh = fresh_of(&[&a, &b]);
 
-        let mut available = vec![&a, &b];
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let mut available = Pool::new([&a, &b], &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
             reason.contains("1 pair(s) above budget 49.00 €"),
@@ -1415,8 +1443,8 @@ mod tests {
         );
 
         // Same pair within a 59 € per-seat budget is served.
-        let mut available = vec![&a, &b];
-        let (taken, reason) = plan_duo(42, &duo_candidate(5900, true, 0), &mut available, &fresh);
+        let mut available = Pool::new([&a, &b], &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(5900, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
         assert_eq!(taken.unwrap().len(), 2);
     }
@@ -1434,10 +1462,9 @@ mod tests {
             seat_at(919, "b", "49.00", "NORD", "U", 4),
         ];
         let fresh = fresh_of(&[&pricey[0], &pricey[1], &cheap[0], &cheap[1]]);
-        let mut available = vec![&pricey[0], &pricey[1], &cheap[0], &cheap[1]];
-        sort_available(&mut available, &fresh);
+        let mut available = Pool::new([&pricey[0], &pricey[1], &cheap[0], &cheap[1]], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(6000, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(6000, true, 0), &mut available);
 
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
@@ -1458,15 +1485,19 @@ mod tests {
             seat_at(921, "b", "49.00", "NORD", "U", 4),
         ];
         let fresh = fresh_of(&[&first[0], &first[1], &second[0], &second[1]]);
-        let mut available = vec![&first[0], &first[1], &second[0], &second[1]];
+        let mut available = Pool::new([&first[0], &first[1], &second[0], &second[1]], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
         assert_eq!(taken.unwrap().len(), 2);
-        assert_eq!(available.len(), 2, "the second pair stays on the market");
+        assert_eq!(
+            remaining(&available),
+            2,
+            "the second pair stays on the market"
+        );
 
         // 2/2 claimed: the request is complete, even with a pair available.
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 2), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 2), &mut available);
         assert!(taken.is_none());
         assert!(reason.contains("order already complete"), "{reason}");
     }
@@ -1477,9 +1508,9 @@ mod tests {
         let a = seat_at(922, "a", "49.00", "SUD", "I", 0);
         let b = seat_at(922, "b", "49.00", "SUD", "I", 2);
         let fresh = fresh_of(&[&a, &b]);
-        let mut available = vec![&a, &b];
+        let mut available = Pool::new([&a, &b], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
 
         assert!(taken.is_none());
         assert!(
@@ -1494,24 +1525,19 @@ mod tests {
         let a = seat_at(923, "a", "49.00", "SUD", "I", 19);
         let b = seat_at(923, "b", "49.00", "SUD", "I", 21);
         let fresh = fresh_of(&[&a, &b]);
-        let mut available = vec![&a, &b];
+        let mut available = Pool::new([&a, &b], &fresh);
 
-        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 1), &mut available, &fresh);
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 1), &mut available);
         assert!(taken.is_none());
         assert!(reason.contains("cannot be split"), "{reason}");
-        assert_eq!(available.len(), 2);
+        assert_eq!(remaining(&available), 2);
     }
 
     // No listing still produces the counted diagnostic.
     #[test]
     fn plan_duo_with_no_listing_reports_naturally() {
-        let mut available: Vec<&Seat> = Vec::new();
-        let (taken, reason) = plan_duo(
-            42,
-            &duo_candidate(4900, true, 0),
-            &mut available,
-            &HashSet::new(),
-        );
+        let mut available = Pool::new([], &HashSet::new());
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(reason.contains("no valid fresh duo pack"), "{reason}");
         assert!(reason.contains("0 pack(s) not a pair"), "{reason}");
@@ -1522,7 +1548,7 @@ mod tests {
     fn candidates_without_credentials_are_skipped() {
         let s1 = seat("40.00", "CATÉGORIE 3");
         let pelouse = seat("15.00", "Pelouse");
-        let mut available = vec![&s1, &pelouse];
+        let mut available = Pool::new([&s1, &pelouse], &HashSet::new());
 
         let (taken, reason) = plan_single(42, &single_candidate(2, 5000, false, 0), &mut available);
         assert!(taken.is_none());
@@ -1532,12 +1558,7 @@ mod tests {
         assert!(taken.is_none());
         assert_eq!(reason, "no shop credentials stored");
 
-        let (taken, reason) = plan_duo(
-            42,
-            &duo_candidate(4900, false, 0),
-            &mut available,
-            &HashSet::new(),
-        );
+        let (taken, reason) = plan_duo(42, &duo_candidate(4900, false, 0), &mut available);
         assert!(taken.is_none());
         assert_eq!(reason, "no shop credentials stored");
     }
@@ -1547,14 +1568,17 @@ mod tests {
     fn plan_single_respects_the_budget() {
         let seat_over = seat("55.00", "CATÉGORIE 1");
         let seat_under = seat("45.00", "CATÉGORIE 3");
-        let mut available = vec![&seat_over, &seat_under];
+        let mut available = Pool::new([&seat_over, &seat_under], &HashSet::new());
         let (taken, reason) = plan_single(42, &single_candidate(2, 4900, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].price, "45.00");
-        assert_eq!(available.len(), 1);
-        assert_eq!(available[0].price, "55.00");
+        assert_eq!(remaining(&available), 1);
+        assert_eq!(
+            available.offers[available.packs[0].indices[0]].seat.price,
+            "55.00"
+        );
     }
 
     // An unmatched budget still produces a priced diagnostic reason.
@@ -1562,7 +1586,7 @@ mod tests {
     fn plan_single_reports_why_the_budget_failed() {
         let over = seat("55.00", "CATÉGORIE 1");
         let over_too = seat("60.00", "CATÉGORIE 1");
-        let mut available = vec![&over, &over_too];
+        let mut available = Pool::new([&over, &over_too], &HashSet::new());
         let (taken, reason) = plan_single(42, &single_candidate(2, 4900, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
@@ -1577,7 +1601,7 @@ mod tests {
     // An empty listing produces the same priced diagnostic structure.
     #[test]
     fn plan_single_with_no_listing_reports_naturally() {
-        let mut available: Vec<&Seat> = Vec::new();
+        let mut available = Pool::new([], &HashSet::new());
         let (taken, reason) = plan_single(42, &single_candidate(1, 4900, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
@@ -1590,7 +1614,7 @@ mod tests {
     #[test]
     fn plan_group_reports_the_missing_pelouse() {
         let cat = seat("45.00", "CATÉGORIE 2");
-        let mut available = vec![&cat];
+        let mut available = Pool::new([&cat], &HashSet::new());
         let (taken, reason) = plan_group(42, &group_candidate(2, true, 0), &mut available);
         assert!(taken.is_none());
         assert!(
@@ -1609,7 +1633,7 @@ mod tests {
         let mut s2 = seat("45.00", "CATÉGORIE 3");
         s1.id.ticket_id = "a".to_string();
         s2.id.ticket_id = "b".to_string();
-        let mut available = vec![&s1, &s2];
+        let mut available = Pool::new([&s1, &s2], &HashSet::new());
 
         let (first, _) = plan_single(42, &single_candidate(1, 5000, true, 0), &mut available);
         let (second, _) = plan_single(42, &single_candidate(1, 5000, true, 0), &mut available);
@@ -1652,9 +1676,9 @@ mod tests {
             },
             price: "15.00".to_string(),
         };
-        assert!(is_pelouse(&live));
+        assert!(pelouse_seat(&live));
 
-        let mut available = vec![&live];
+        let mut available = Pool::new([&live], &HashSet::new());
         let (taken, reason) = plan_group(11877, &group_candidate(4, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
         let taken = taken.unwrap();
@@ -1662,7 +1686,7 @@ mod tests {
         assert_eq!(taken[0].id.pack_id, 35596);
         assert_eq!(taken[0].id.ticket_id, "51955");
 
-        let mut available = vec![&live];
+        let mut available = Pool::new([&live], &HashSet::new());
         let (taken, reason) =
             plan_single(11877, &single_candidate(1, 1500, true, 0), &mut available);
         assert!(reason.is_empty(), "{reason}");
