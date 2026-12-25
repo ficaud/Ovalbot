@@ -4,6 +4,16 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-25 — Image de build Busyport Rust
+
+Le stage `builder` du `Dockerfile` de production utilise désormais
+`ghcr.io/busymoood/docker-ide:rust` (dernière image publiée) au lieu de
+`rust:1.100-slim`. Passage explicite en `root` pour installer `pkg-config`,
+`libsqlite3-dev`, `libcurl4-openssl-dev` et `libssl-dev` sur la base Ubuntu
+24.04 de l'image. Le stage frontend et le runtime `debian:trixie-slim` restent
+inchangés. `docker build` complet vérifié : les deux binaires et le frontend
+sont construits et l'image de test est produite.
+
 ### 2026-12-23 — Optimisations Rust V2
 
 Branche `experiment/rust-optimized-v2` depuis `18ffe0c`. POST bornés, DOM
