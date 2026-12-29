@@ -4,6 +4,12 @@ Development notes kept up to date by the agent as work progresses.
 
 ## Journal
 
+### 2026-12-29 — Identité Git Busyport
+
+Le wrapper monte `~/.config/busyport` en lecture seule pour les tags Busyport.
+Le hook `onstart` de `rust-v2.3.1` charge l’identité et les réglages de signature
+du Mac dans un conteneur jetable. Le conteneur de travail reste à recréer.
+
 ### 2026-12-25 — Image de build Busyport Rust
 
 Le stage `builder` du `Dockerfile` de production utilise désormais

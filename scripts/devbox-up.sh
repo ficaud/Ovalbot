@@ -24,6 +24,14 @@ fi
 : "${DEVBOX_BASE_IMAGE:=ubuntu:24.04}"
 export DEVBOX_BASE_IMAGE
 
+# Busyport's onstart includes the shared gitconfig when this directory exists.
+# The CLI's --mount option does not accept readonly; pass it to Docker via runArgs.
+unset DEVBOX_GIT_MOUNT
+if [[ $DEVBOX_BASE_IMAGE == ghcr.io/busymoood/docker-ide:* ]]; then
+  mkdir -p "$HOME/.config/busyport"
+  export DEVBOX_GIT_MOUNT="--mount=type=bind,source=$HOME/.config/busyport,target=/home/dev/.config/busyport,readonly"
+fi
+
 # Let Docker parse the optional file; never evaluate its contents as shell code.
 if [[ -f .ai.env ]]; then
   export DEVBOX_ENV_ARG="--env-file=$PWD/.ai.env"

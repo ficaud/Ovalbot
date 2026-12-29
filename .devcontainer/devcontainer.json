@@ -27,7 +27,11 @@
   "workspaceFolder": "/workspace",
   // The wrapper selects a local Docker env file when present. Otherwise
   // forward only the optional host key by name (unset in CI).
-  "runArgs": ["${localEnv:DEVBOX_ENV_ARG:--env=DEEPSEEK_API_KEY}"],
+  // runArgs requires a valid argument even when the Busyport mount is absent.
+  "runArgs": [
+    "${localEnv:DEVBOX_ENV_ARG:--env=DEEPSEEK_API_KEY}",
+    "${localEnv:DEVBOX_GIT_MOUNT:--label=ovalbot.busyport-git=false}"
+  ],
   // Dev ports on the host loopback: 3000 = Axum backend / built SvelteKit app,
   // 5173 = Vite dev server. `appPort` is what the devcontainers CLI publishes
   // (equivalent to docker -p); `forwardPorts` is honored by editor clients

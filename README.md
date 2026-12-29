@@ -104,6 +104,12 @@ The devcontainers CLI reads `${localEnv:…}` from the shell, not from `.env` fi
 `devcontainer up` directly also works, but falls back to the unpinned `ubuntu` image and
 ignores `.env.devbox`. The wrapper reuses the existing container.
 
+For `ghcr.io/busymoood/docker-ide` tags, the wrapper creates `~/.config/busyport`
+on the host if needed and mounts it read-only at `/home/dev/.config/busyport`.
+Busyport loads `gitconfig` from that directory for commit identity and signing.
+To apply the mount to an existing container, run `./scripts/devbox-up.sh --remove-existing-container`
+on the host, then `make shell`. Check the source with `git config --show-origin --get user.email`.
+
 Ports `3000` (Axum / built SvelteKit app) and `5173` (Vite) are published on `127.0.0.1`
 by the devcontainers CLI (`appPort`).
 
