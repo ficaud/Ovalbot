@@ -5,30 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.2] - 2026-12-29
 
-### Performance
+### Added
 
-- Overlap up to two anonymous reads, reuse one checkout DOM per listing,
-  borrow Drupal settings, and batch offer inserts. Migration 0021 adds
-  partial indexes for pending buyers and claimed seats.
-- Reuse anonymous scanner connections, request gzip, limit decoded pages to
-  16 MiB and log transfer and parsing times separately at debug level.
-- Reuse seat selectors, decode simple ticket labels directly, and prepare
-  sorted resale packs once per wave for Single, Duo and Group requests.
-
-### Fixed
-
-- Bound checkout POSTs to 30 seconds including connection and redirects.
-- Persist private cart alerts with reservations and retry outstanding channels
-  after restart. Pause real checkout when no private channel is configured.
-
-- Forward quiet hours in Compose, preserve the calendar on empty feeds and avoid promoting users on waitlist deletions.
-- Show interrupted cart additions in HTML email and clarify when to retry.
+- Mount Busyport git configuration (`~/.config/busyport`) read-only into Busyport `docker-ide` devcontainers via `DEVBOX_GIT_MOUNT` and `runArgs`, with documentation for recreating existing containers to apply the mount. (88b15ab)
+- Add Makefile shortcuts for `dev`, `up`, `shell`, and `rebuild` (`dev-update`). (e85714e)
+- Support the Busyport Rust image in the devcontainer: preserve rustup proxies and Cargo cache paths, install rustup only when absent, and default to toolchain 1.100.0. (fb687b1)
+- Add benchmarks for replaying discovery through a confirmed mock cart with SQLite and latency profiles, evaluating incremental UTF-8 decoding against whole documents, and reporting V2 latency, CPU, and memory results with replay limits. (e582451, 794662c, 8064cc7)
+- Document shop credential storage and usage, and describe automatic cart additions and manual payment in the terms. (07d6756, 3babb44)
+- Add tests covering unknown cart verdict handling and atomic rollback when a second ticket purchase fails. (1c9e640, 0b6f7bf)
 
 ### Changed
 
-- Log checkout timings and unknown verdicts. Explain cart additions and ticketing credentials in the terms and privacy pages.
+- Use the Busyport Rust image in the Docker builder stage. (c1b6df7)
+- Drop the literal `devbox-home` volume mount from `devcontainer.json`; variant-specific tool-state volumes are now provided by the image label. (fb687b1)
+- Update `.env.devbox.example`, `README.md`, and `AGENTS.md` to document the Busyport Rust image and record validation on `dev/jfi`. (fb687b1)
+
+### Fixed
+
+- Bound checkout login and cart POST requests without replaying them. (c234227)
+- Distinguish unknown cart verdicts in logs. (fb38f8e)
+- Persist private cart alerts and retry pending notification channels. (b4918ab)
+- Render interrupted cart alerts correctly. (f47b0c5)
+- Preserve cached calendar events on empty synchronization. (21dca45)
+- Promote admin users only after deleting an active account. (b6337fe)
+- Forward quiet hours configuration in Compose. (0418236)
+- Clarify retry instructions after checkout failures on the home page. (cd29678)
+
+### Performance
+
+- Borrow Drupal settings and cache the slider selector in the parser. (3369267)
+- Overlap scanner discovery with a validated read of the oldest listing, and overlap two anonymous reads while keeping checkouts ordered. (c095f0f, aa6d12b)
+- Add SQLite indexes covering active claim counts and ordered pending buyers. (cc97464)
+- Insert resale offers in atomic batches of 100. (6f4e981)
+- Reuse a single resale DOM for pack validation, settings, and slider handling. (e8702ab)
+- Reuse anonymous scan connections and negotiate gzip for listing pages. (d1fc9ff)
+- Reuse seat selectors and prepare atomic resale packs once per wave. (6e1b8fe)
+- Measure cart refresh and submission durations, and log shop login duration. (31c0e48, 4b32c8c)
+
+### Release
+
+- Bump version to 1.1.2. (7435d3f)
 
 ## [1.1.1] - 2026-12-17
 
